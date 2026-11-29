@@ -74,7 +74,8 @@ and by deterministic code checks before it reaches a document.
 - Writing-style check with a predictability score ("does this read machine-written?"), and
   a list of model-worded sentences for you to double-check before sending.
 
-**Screen documents** (any CV or letter: PDF, DOCX, TEX or TXT, offline)
+**Screen documents** (the PDFs you send, offline; an output folder's PDFs are compiled
+from its .tex files first when the run made none)
 - **ATS view:** the text as parsers see it (pdftotext, as OpenCATS uses, or pypdf), with
   checks for an empty text layer, name / e-mail / phone, standard headings, parseable
   dates, ligature and icon glyphs, words hyphenated across lines, two-column layouts, and
@@ -280,7 +281,7 @@ and the latest message, and **Activity log** opens the full log.
 | **Find jobs** | one source at a time, grouped: Germany (Arbeitsagentur, Personio, Workday), Europe (EURES internships, Adzuna, LinkedIn/Indeed), PhD & research (PhD positions via EURES, research institutes and new employers, graduate employer boards), US & Asia (USAJOBS, Adzuna, MyCareersFuture, market notes). Each source shows only its search fields; its checkboxes (countries, sites, sources, "only graduate titles"…) are under **Advanced filters ▸**, which shows what is ticked while closed. Starting a search switches to Jobs, where new rows appear in green |
 | **Applications** | application tracker and the CV & cover-letter generator |
 | **Skills** | for the jobs at or above a fit score (default 60): the skills you have, the ones you lack, and what to learn next (asked by 2+ of those jobs or 5+ of all ads), plus a per-job list. **Write word bank** saves the full `skill_bank.md`/`.csv` to the data folder |
-| **Screen documents** | pick a CV or letter (or **Latest output**), optionally a job ad (**Use selected job**), and **Screen**: ATS view, AI-flag chance and style notes. The deep AI check takes about 30 s per letter and 50 s per CV with `qwen3.5:4b` |
+| **Screen documents** | pick a CV or letter PDF, or an output folder (**Latest output** = the newest run), optionally a job ad (**Use selected job**), and **Screen**: ATS view, AI-flag chance and style notes for each PDF. A folder without PDFs ("Compile PDF" is off by default) is compiled with pdflatex first; picking `body.tex` or another file in a folder screens that folder's PDFs. The deep AI check runs once per document type (the ATS and styled PDFs have the same text): about 30 s for a letter and 50 s for a CV with `qwen3.5:4b` |
 | **New companies** | companies and startups newly hiring, and their job boards |
 | **Settings** | CV models and server, profile, API keys, daily sweep, SEC email, health checks |
 

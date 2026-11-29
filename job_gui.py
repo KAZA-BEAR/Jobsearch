@@ -2236,16 +2236,18 @@ class App(tk.Tk):
         cols.pack(fill="both", expand=True, pady=(10, 0))
         self.sk_trees = {}
         for i, (key, title, heads) in enumerate((
-                ("learn", " Learn next ", (("skill", "Skill", 190), ("jobs", "Jobs", 50),
-                                           ("ads", "All ads", 60), ("where", "e.g.", 170))),
-                ("lack", " You lack ", (("skill", "Skill", 200), ("jobs", "Jobs", 50),
-                                        ("ads", "All ads", 60))),
-                ("have", " You have ", (("skill", "Skill", 190), ("jobs", "Jobs", 50),
-                                        ("share", "Share", 60))))):
+                # narrow minimum widths: a column wider than its box was cut off ("All
+                # ads", "Share" at 1600 px, 2026-11-29); the Skill column takes the rest
+                ("learn", " Learn next ", (("skill", "Skill", 150), ("jobs", "Jobs", 45),
+                                           ("ads", "All ads", 55), ("where", "e.g.", 130))),
+                ("lack", " You lack ", (("skill", "Skill", 120), ("jobs", "Jobs", 45),
+                                        ("ads", "All ads", 55))),
+                ("have", " You have ", (("skill", "Skill", 120), ("jobs", "Jobs", 45),
+                                        ("share", "Share", 50))))):
             box = ttk.LabelFrame(cols, text=title, padding=6)
             box.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
             cols.columnconfigure(i, weight=3 if key == "learn" else 2)
-            tree = ttk.Treeview(box, columns=[h[0] for h in heads], show="headings", height=10)
+            tree = ttk.Treeview(box, columns=[h[0] for h in heads], show="headings", height=8)
             for name, label, width in heads:
                 tree.heading(name, text=label)
                 tree.column(name, width=width, anchor="w" if name in ("skill", "where") else "center",
@@ -2262,7 +2264,7 @@ class App(tk.Tk):
         jobs = ttk.LabelFrame(page, text=" Per job ", padding=6)
         jobs.pack(fill="both", expand=True, pady=(10, 0))
         heads = (("fit", "Fit", 45), ("job", "Job", 300), ("have", "You have", 260), ("lack", "You lack", 360))
-        self.sk_jobs = ttk.Treeview(jobs, columns=[h[0] for h in heads], show="headings", height=7)
+        self.sk_jobs = ttk.Treeview(jobs, columns=[h[0] for h in heads], show="headings", height=6)
         for name, label, width in heads:
             self.sk_jobs.heading(name, text=label)
             self.sk_jobs.column(name, width=width, anchor="center" if name == "fit" else "w",
@@ -2357,7 +2359,7 @@ class App(tk.Tk):
                      "how an ATS reads a CV or letter, and whether it reads as AI-written")
         top = ttk.Frame(page)
         top.pack(fill="x")
-        ttk.Label(top, text="Document").pack(side="left")
+        ttk.Label(top, text="PDF or output folder").pack(side="left")
         self.scr_path = tk.StringVar()
         ttk.Entry(top, textvariable=self.scr_path).pack(side="left", fill="x", expand=True, padx=8)
         ttk.Button(top, text="Browse…", command=self._screen_browse).pack(side="left")
@@ -2383,9 +2385,14 @@ class App(tk.Tk):
                                insertbackground=self.TEXT, font=("Segoe UI", 9))
         self.scr_job.pack(fill="x", pady=(4, 0))
 
-        self.scr_out = tk.Text(page, wrap="word", relief="flat", bg=self.CARD, fg=self.TEXT,
+        out = ttk.Frame(page)
+        out.pack(fill="both", expand=True, pady=(10, 0))
+        self.scr_out = tk.Text(out, wrap="word", relief="flat", bg=self.CARD, fg=self.TEXT,
                                font=("Segoe UI", 10), padx=12, pady=10, state="disabled")
-        self.scr_out.pack(fill="both", expand=True, pady=(10, 0))
+        sb = ttk.Scrollbar(out, orient="vertical", command=self.scr_out.yview)
+        self.scr_out.configure(yscrollcommand=sb.set)
+        self.scr_out.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
         for tag, colour in (("ok", self.GOOD), ("warn", self.WARN), ("fail", self.BAD),
                             ("low", self.GOOD), ("medium", self.WARN), ("high", self.BAD),
                             ("muted", self.MUTED)):
@@ -2397,22 +2404,21 @@ class App(tk.Tk):
 
     def _screen_browse(self) -> None:
         path = filedialog.askopenfilename(
-            title="Document to screen", initialdir=str(outputs_dir()),
-            filetypes=[("Documents", "*.pdf *.docx *.tex *.txt *.md"), ("All files", "*.*")])
+            title="CV or letter PDF to screen (or any file in an output folder)",
+            initialdir=str(outputs_dir()),
+            filetypes=[("PDF", "*.pdf"), ("Output files", "*.tex *.md *.txt"), ("All files", "*.*")])
         if path:
             self.scr_path.set(path)
 
     def _screen_latest(self) -> None:
-        """The newest PDF the ATS tailor wrote, the CV first."""
-        pdfs = sorted(Path(outputs_dir()).glob("*/*.pdf"), key=lambda p: p.stat().st_mtime,
+        """The newest CV run's output folder: its CV and letter PDFs are screened
+        (compiled first if the run made none)."""
+        runs = sorted(Path(outputs_dir()).glob("*/report.md"), key=lambda p: p.stat().st_mtime,
                       reverse=True)
-        if not pdfs:
-            messagebox.showinfo("Screen documents", "No PDF in the ATS output folder yet.")
+        if not runs:
+            messagebox.showinfo("Screen documents", "No CV run in the ATS output folder yet.")
             return
-        newest = pdfs[0].parent
-        pick = [p for p in pdfs if p.parent == newest]
-        pick.sort(key=lambda p: "letter" in p.name)
-        self.scr_path.set(str(pick[0]))
+        self.scr_path.set(str(runs[0].parent))
 
     def _screen_from_job(self) -> None:
         jobs = self._selected_jobs()
@@ -2431,10 +2437,47 @@ class App(tk.Tk):
             self.scr_out.insert("end", text, tag or ())
         self.scr_out.configure(state="disabled")
 
+    def _screen_one(self, path, profile, job_text, ranks, rank_error) -> tuple[list, str, int]:
+        """The report for one PDF, and its AI-flag level."""
+        doc = doc_screen.extract(path)
+        view = doc_screen.ats_view(doc, Path(path).name, profile, job_text)
+        style = doc_screen.style_report(doc["text"])
+        level, why = doc_screen.verdict(style, ranks)
+        parts = [(f"{Path(path).name}\n", "h")]
+        parts += [("Chance of being flagged as AI-written: ", "big"),
+                  (f"{level.upper()}\n", ("big", level))]
+        parts += [(f"  • {r}\n", None) for r in why]
+        if rank_error:
+            parts.append((f"  • deep check skipped: {rank_error}\n", "warn"))
+        parts.append(("\nHow an ATS reads it\n", "h"))
+        mark = {"ok": "✓", "warn": "!", "fail": "✗"}
+        for status, title, detail in view["rows"]:
+            parts += [(f"  {mark[status]} {title}: ", status), (f"{detail}\n", None)]
+        kw = view.get("keywords")
+        if kw and kw["missing"]:
+            parts.append((f"     not in the document: {', '.join(kw['missing'][:15])}\n", "muted"))
+        parts.append(("\nWriting style\n", "h"))
+        rname, rval = style["readability"]
+        parts.append((f"  predictability {style['score']}/100 · sentence-length variation "
+                      f"{style['burstiness']} · lexical diversity (MTLD) {style['mtld'] or 'n/a'}"
+                      f" · concrete sentences {style['concrete']:.0%}"
+                      + (f" · {rname} {rval}" if rname else "") + "\n", None))
+        if ranks:
+            parts.append((f"  token ranks ({ranks['model']}, {ranks['tokens']} tokens): "
+                          f"{ranks['top1']:.0%} first guess, {ranks['top10']:.0%} top 10, "
+                          f"{ranks['rare']:.0%} outside top 20, perplexity "
+                          f"{ranks['perplexity']}\n", None))
+        parts += [(f"  • {n}\n", "warn") for n in style["notes"]] or [("  no style notes\n", "ok")]
+        for n in doc.get("notes") or []:
+            parts.append((f"  {n}\n", "muted"))
+        parts.append(("\n", None))
+        return parts, level, sum(r[0] != "ok" for r in view["rows"])
+
     def run_screen(self) -> None:
         path = self.scr_path.get().strip().strip('"')
-        if not path or not Path(path).is_file():
-            messagebox.showinfo("Screen documents", "Pick a PDF, DOCX, TEX or TXT file first.")
+        if not path or not Path(path).exists():
+            messagebox.showinfo("Screen documents", "Pick a CV or letter PDF, or an output folder "
+                                                    "(Latest output), first.")
             return
         job_text = self.scr_job.get("1.0", "end")
         deep = self.scr_deep.get()
@@ -2442,7 +2485,7 @@ class App(tk.Tk):
         judge = (self.ats_model.get().strip() or DEFAULT_LOCAL_MODELS).split(",")[0].strip()
         profile_path = self.ats_profile_path.get().strip() or str(default_profile_path())
         self.scr_go.configure(state="disabled")
-        self._screen_write([("Reading the document…\n", "muted")])
+        self._screen_write([("Finding the PDFs…\n", "muted")])
 
         def task(w: Worker) -> None:
             try:
@@ -2450,56 +2493,33 @@ class App(tk.Tk):
                     profile = json.loads(Path(profile_path).read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     profile = None
-                doc = doc_screen.extract(path)
-                view = doc_screen.ats_view(doc, Path(path).name, profile, job_text)
-                style = doc_screen.style_report(doc["text"])
-                ranks, rank_error = None, ""
-                if deep and len(doc["text"].split()) >= 40:
-                    last = [0]
+                pdfs = doc_screen.output_pdfs(path, log=lambda m: w.log(f"[screen] {m}"))
+                self._ui(lambda: self._screen_write(
+                    [(f"Screening {', '.join(p.name for p in pdfs)}…\n", "muted")]))
+                # one deep check per kind: the ATS and styled PDFs carry the same text
+                ranks_by_kind, out = {}, []
+                for pdf in pdfs:
+                    kind = doc_screen.doc_kind(pdf)
+                    ranks, rank_error = ranks_by_kind.get(kind, (None, ""))
+                    text = doc_screen.extract(pdf)["text"]
+                    if deep and kind not in ranks_by_kind and len(text.split()) >= 40:
+                        last = [0]
 
-                    def progress(done, total):
-                        pct = int(100 * done / max(1, total))
-                        if pct >= last[0] + 5:
-                            last[0] = pct
-                            self._ui(lambda p=pct: self.status.set(f"Deep AI check… {p}%"))
-                    try:
-                        w.log(f"[screen] Deep AI check with {judge}…")
-                        ranks = doc_screen.token_ranks(doc["text"], judge, base_url, progress,
-                                                       w.cancelled)
-                    except Exception as exc:          # server down, model missing, cancelled
-                        rank_error = str(exc)
-                level, why = doc_screen.verdict(style, ranks)
-                parts = [(f"{Path(path).name}\n", "h")]
-                parts += [("Chance of being flagged as AI-written: ", "big"),
-                          (f"{level.upper()}\n", ("big", level))]
-                parts += [(f"  • {r}\n", None) for r in why]
-                if rank_error:
-                    parts.append((f"  • deep check skipped: {rank_error}\n", "warn"))
-                parts.append(("\nHow an ATS reads it\n", "h"))
-                mark = {"ok": "✓", "warn": "!", "fail": "✗"}
-                for status, title, detail in view["rows"]:
-                    parts += [(f"  {mark[status]} {title}: ", status), (f"{detail}\n", None)]
-                kw = view.get("keywords")
-                if kw and kw["missing"]:
-                    parts.append((f"     not in the document: {', '.join(kw['missing'][:15])}\n", "muted"))
-                parts.append(("\nWriting style\n", "h"))
-                rname, rval = style["readability"]
-                parts.append((f"  predictability {style['score']}/100 · sentence-length variation "
-                              f"{style['burstiness']} · lexical diversity (MTLD) {style['mtld'] or 'n/a'}"
-                              f" · concrete sentences {style['concrete']:.0%}"
-                              + (f" · {rname} {rval}" if rname else "") + "\n", None))
-                if ranks:
-                    parts.append((f"  token ranks ({ranks['model']}, {ranks['tokens']} tokens): "
-                                  f"{ranks['top1']:.0%} first guess, {ranks['top10']:.0%} top 10, "
-                                  f"{ranks['rare']:.0%} outside top 20, perplexity "
-                                  f"{ranks['perplexity']}\n", None))
-                parts += [(f"  • {n}\n", "warn") for n in style["notes"]] or \
-                         [("  no style notes\n", "ok")]
-                for n in doc.get("notes") or []:
-                    parts.append((f"\n{n}", "muted"))
-                w.log(f"[screen] {Path(path).name}: AI-flag chance {level}, "
-                      f"{sum(r[0] != 'ok' for r in view['rows'])} ATS warning(s)")
-                self._ui(lambda: self._screen_write(parts))
+                        def progress(done, total, name=pdf.name):
+                            pct = int(100 * done / max(1, total))
+                            if pct >= last[0] + 5:
+                                last[0] = pct
+                                self._ui(lambda p=pct: self.status.set(f"Deep AI check, {name}… {p}%"))
+                        try:
+                            w.log(f"[screen] Deep AI check of {pdf.name} with {judge}…")
+                            ranks = doc_screen.token_ranks(text, judge, base_url, progress, w.cancelled)
+                        except Exception as exc:      # server down, model missing, cancelled
+                            rank_error = str(exc)
+                        ranks_by_kind[kind] = (ranks, rank_error)
+                    parts, level, warnings = self._screen_one(pdf, profile, job_text, ranks, rank_error)
+                    out += parts
+                    w.log(f"[screen] {pdf.name}: AI-flag chance {level}, {warnings} ATS warning(s)")
+                    self._ui(lambda o=list(out): self._screen_write(o))
             except Exception as exc:
                 err = f"Could not screen {path}: {exc}"
                 self._ui(lambda: self._screen_write([(err + "\n", "fail")]))

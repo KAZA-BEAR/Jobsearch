@@ -105,12 +105,70 @@ def extract(path) -> dict:
     elif kind == "docx":
         out["text"] = _docx_text(path)
     elif kind == "tex":
-        out["text"] = _detex(path.read_text(encoding="utf-8", errors="replace"))
+        src = path.read_text(encoding="utf-8", errors="replace")
+        out["text"] = _detex(src)
+        # body.tex is only the letter's paragraphs; name, contact and salutation are in
+        # the template (info.tex + cover_letter_*.tex), so they cannot be checked here
+        out["fragment"] = "\\documentclass" not in src
         out["notes"].append("LaTeX source: checked as the text it prints; screen the PDF for glyph "
                             "and column problems")
     else:
         out["text"] = path.read_text(encoding="utf-8", errors="replace")
     return out
+
+
+# ------------------------------------------------------------------ the PDFs to screen
+
+_MAIN_TEX = ("cv_ats.tex", "cv_styled.tex", "cover_letter_ats.tex", "cover_letter_styled.tex")
+
+
+def doc_kind(path) -> str:
+    name = Path(path).name.lower()
+    return "letter" if re.search(r"letter|anschreiben|cover", name) else \
+        "cv" if re.search(r"\bcv|curriculum|resume|lebenslauf", name) else "document"
+
+
+def output_pdfs(path, log=print) -> list[Path]:
+    """The PDFs to screen for what was picked: a PDF itself; for an output folder or
+    any file in one (body.tex, cv_ats.tex, report.md ...), the folder's PDFs - compiled
+    from its .tex files first when the run made none ("Compile PDF" is off by
+    default). Recruiters and ATS software get the PDF, so that is what is screened."""
+    path = Path(path)
+    if path.suffix.lower() == ".pdf":
+        return [path]
+    folder = path if path.is_dir() else path.parent
+    have = sorted(folder.glob("*.pdf"))
+    if path.suffix.lower() == ".tex" and path.name in _MAIN_TEX:
+        kinds, only = [doc_kind(path)], path.stem        # that document only
+    else:
+        kind = doc_kind(path) if path.is_file() and path.name != "report.md" else "document"
+        if path.name in ("body.tex", "info.tex"):
+            kind = "letter"
+        kinds, only = (["cv", "letter"] if kind == "document" else [kind]), None
+    # per kind: the PDFs already there (your own "curriculum_vitae.pdf" counts), or
+    # the kind's .tex files to compile
+    pdfs, want = [], []
+    for k in kinds:
+        there = [p for p in have if doc_kind(p) == k and (only is None or p.stem == only)]
+        if there:
+            pdfs += there
+        else:
+            want += [t for t in _MAIN_TEX if (folder / t).is_file() and doc_kind(t) == k
+                     and (only is None or t[:-4] == only)]
+    if not want:
+        if pdfs:
+            return pdfs
+        raise RuntimeError(f"No PDF and no CV or letter .tex file in {folder}")
+    if not shutil.which("pdflatex"):
+        raise RuntimeError("These documents have no PDF yet and pdflatex is not installed to "
+                           "make one - install MiKTeX or tick 'Compile PDF' with it installed")
+    log(f"No PDF in {folder.name} yet - compiling {', '.join(want)} with pdflatex...")
+    import ats_pipeline                       # heavy; only needed here
+    ats_pipeline.compile_all(folder, want)
+    made = [folder / (t[:-4] + ".pdf") for t in want if (folder / (t[:-4] + ".pdf")).is_file()]
+    if not made and not pdfs:
+        raise RuntimeError(f"pdflatex could not compile {', '.join(want)} - see the .log file in {folder}")
+    return sorted(pdfs + made, key=lambda p: (doc_kind(p) != "cv", p.name))
 
 
 # ------------------------------------------------------------------ ATS view
@@ -176,39 +234,47 @@ def ats_view(doc: dict, filename: str = "", profile: dict | None = None,
     add("ok", "Text layer", f"{len(flat.split())} words readable" +
         (f", {doc['pages']} page(s)" if doc.get("pages") else ""))
 
-    personal = (profile or {}).get("personal") or {}
-    head = " ".join(text.split("\n")[:15])
-    name = personal.get("name", "")
-    if name:
-        last = name.split()[-1]
-        add("ok" if re.search(re.escape(last), flat, re.I) else "fail", "Name",
-            "found" if re.search(re.escape(last), flat, re.I) else f"'{name}' is not in the text")
-    m = _EMAIL.search(flat)
-    if m:
-        add("ok" if _EMAIL.search(head) else "warn", "E-mail",
-            m.group(0) + ("" if _EMAIL.search(head) else " - not near the top; parsers look there first"))
-    else:
-        add("fail", "E-mail", "no e-mail address in the text (an icon-only link is invisible)")
-    m = _PHONE.search(flat)
-    add("ok" if m else ("fail" if cv else "warn"), "Phone", m.group(0) if m else "no phone number found")
-    if cv:
-        add("ok" if _LINKEDIN.search(flat) else "warn", "LinkedIn",
-            "found" if _LINKEDIN.search(flat) else "not found (optional)")
-        found = [k for k, p in _HEADINGS.items() if re.search(rf"^\s*(?:{p})\b", text, re.I | re.M)]
-        missing = [k for k in ("education", "experience", "skills") if k not in found]
-        add("warn" if missing else "ok", "Section headings",
-            ("found " + ", ".join(found) if found else "none found") +
-            (f"; missing a standard '{', '.join(missing)}' heading" if missing else ""))
-        dates = _DATE.findall(text)
-        add("ok" if len(dates) >= 2 else "warn", "Dates",
-            f"{len(dates)} date(s) in a parseable form (e.g. 'May 2025', '05/2025', '2018 - 2022')")
-    else:
-        add("ok" if re.search(r"^\s*(dear|sehr geehrte|hello|to whom)", text, re.I | re.M) else "warn",
-            "Salutation", "found" if re.search(r"^\s*(dear|sehr geehrte|hello|to whom)", text,
-                                               re.I | re.M) else "no 'Dear ...' line found")
+    if doc.get("fragment"):
+        add("warn", "Contact details", "this file holds only the document's body; the name, contact "
+            "details and salutation are in the template - screen the compiled PDF to check them")
         words = len(flat.split())
-        add("ok" if 200 <= words <= 450 else "warn", "Length",
-            f"{words} words (a letter usually has 250-400)")
+        if not cv:
+            add("ok" if 200 <= words <= 450 else "warn", "Length",
+                f"{words} words (a letter usually has 250-400)")
+    else:
+        personal = (profile or {}).get("personal") or {}
+        head = " ".join(text.split("\n")[:15])
+        name = personal.get("name", "")
+        if name:
+            last = name.split()[-1]
+            add("ok" if re.search(re.escape(last), flat, re.I) else "fail", "Name",
+                "found" if re.search(re.escape(last), flat, re.I) else f"'{name}' is not in the text")
+        m = _EMAIL.search(flat)
+        if m:
+            add("ok" if _EMAIL.search(head) else "warn", "E-mail",
+                m.group(0) + ("" if _EMAIL.search(head) else " - not near the top; parsers look there first"))
+        else:
+            add("fail", "E-mail", "no e-mail address in the text (an icon-only link is invisible)")
+        m = _PHONE.search(flat)
+        add("ok" if m else ("fail" if cv else "warn"), "Phone", m.group(0) if m else "no phone number found")
+        if cv:
+            add("ok" if _LINKEDIN.search(flat) else "warn", "LinkedIn",
+                "found" if _LINKEDIN.search(flat) else "not found (optional)")
+            found = [k for k, p in _HEADINGS.items() if re.search(rf"^\s*(?:{p})\b", text, re.I | re.M)]
+            missing = [k for k in ("education", "experience", "skills") if k not in found]
+            add("warn" if missing else "ok", "Section headings",
+                ("found " + ", ".join(found) if found else "none found") +
+                (f"; missing a standard '{', '.join(missing)}' heading" if missing else ""))
+            dates = _DATE.findall(text)
+            add("ok" if len(dates) >= 2 else "warn", "Dates",
+                f"{len(dates)} date(s) in a parseable form (e.g. 'May 2025', '05/2025', '2018 - 2022')")
+        else:
+            add("ok" if re.search(r"^\s*(dear|sehr geehrte|hello|to whom)", text, re.I | re.M) else "warn",
+                "Salutation", "found" if re.search(r"^\s*(dear|sehr geehrte|hello|to whom)", text,
+                                                   re.I | re.M) else "no 'Dear ...' line found")
+            words = len(flat.split())
+            add("ok" if 200 <= words <= 450 else "warn", "Length",
+                f"{words} words (a letter usually has 250-400)")
 
     lig, priv = _LIGATURE.findall(text), _PRIVATE.findall(text)
     cid = len(re.findall(r"\(cid:\d+\)", text))
@@ -364,10 +430,15 @@ def token_ranks(text: str, model: str, base_url: str = "", progress=None, cancel
     while pos < len(prose):
         if cancelled is not None and cancelled.is_set():
             raise RuntimeError("Cancelled")
-        r = s.post(url, json={"model": model, "prompt": prose[:pos], "raw": True, "stream": False,
-                              "think": False, "logprobs": True, "top_logprobs": 20,
-                              "options": {"num_predict": 1, "temperature": 0, "num_ctx": 2048},
-                              "keep_alive": "10m"}, timeout=300)
+        try:
+            r = s.post(url, json={"model": model, "prompt": prose[:pos], "raw": True, "stream": False,
+                                  "think": False, "logprobs": True, "top_logprobs": 20,
+                                  "options": {"num_predict": 1, "temperature": 0, "num_ctx": 2048},
+                                  "keep_alive": "10m"}, timeout=300)
+        except requests.exceptions.ConnectionError:
+            # the raw urllib3 retry message reached the screen (2026-11-29)
+            raise RuntimeError(f"Ollama is not running at {_root(base_url)} - start Ollama "
+                               "(or wait until it has started) and screen again") from None
         if r.status_code >= 400:
             raise RuntimeError(f"Ollama: {r.text[:200]}")
         lp = (r.json().get("logprobs") or [{}])[0]
