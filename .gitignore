@@ -27,3 +27,7 @@ __pycache__/
 crash.log
 related_skills.json
 related_skills.tmp
+
+# skill word bank (python skill_bank.py), built from your jobs DB
+skill_bank.csv
+skill_bank.md

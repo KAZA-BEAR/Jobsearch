@@ -53,6 +53,10 @@ and by deterministic code checks before it reaches a document.
 - **Daily sweep** of your saved searches (Europe, and optionally the US and Asia-Pacific),
   limited to **one run per calendar day**, optionally scheduled as a Windows task.
 - **Application tracker** with status, applied date and follow-up reminders.
+- **Weekly clean-up**: once a week, jobs first seen more than 7 days ago are removed from
+  the database, unless you track them or their ad names an application deadline with a
+  date ("Bewerbungsfrist: 15.12.2026", "apply by 15 December"). "befristet bis
+  30.06.2027" is a contract end, not a deadline, and does not count.
 
 **CV and cover-letter tailoring**
 - CV built from `profile.json` in code; the model only rewords bullets around keywords
@@ -69,6 +73,20 @@ and by deterministic code checks before it reaches a document.
 - Two LaTeX styles (plain ATS version and a styled version) for CV and letter.
 - Writing-style check with a predictability score ("does this read machine-written?"), and
   a list of model-worded sentences for you to double-check before sending.
+
+**Screen documents** (any CV or letter: PDF, DOCX, TEX or TXT, offline)
+- **ATS view:** the text as parsers see it (pdftotext, as OpenCATS uses, or pypdf), with
+  checks for an empty text layer, name / e-mail / phone, standard headings, parseable
+  dates, ligature and icon glyphs, words hyphenated across lines, two-column layouts, and
+  how many key terms of a job ad appear.
+- **AI-likeness:** a low / medium / high chance of being flagged, from the style checks
+  (sentence-length variation, stock words, Wikipedia's "signs of AI writing", lexical
+  diversity, concreteness, readability) and an optional **deep check**: the judge model
+  reads the text token by token and measures how often each word was its own top guess
+  (GLTR method). Model-written letters measured perplexity 4–8; human text and this
+  app's letters, built from your own profile wording, 13–28.
+- Detectors are unreliable, especially on short texts and for non-native English writers;
+  the tab says so and gives notes for clearer writing, not a way to "beat" a detector.
 
 ---
 
@@ -252,7 +270,7 @@ one folder above it → the copy bundled into the `.exe` (last resort; the log w
 
 ## Using the app
 
-A sidebar on the left has five pages, in a dark theme that is easy on the eyes over long
+A sidebar on the left has seven pages, in a dark theme that is easy on the eyes over long
 sessions. Searches run in the background; the status bar at the bottom shows progress
 and the latest message, and **Activity log** opens the full log.
 
@@ -261,6 +279,8 @@ and the latest message, and **Activity log** opens the full log.
 | **Jobs** | every job found so far, best fit first: search, filter (All / New / Last 24h / Tracked, Fit ≥), tailor a CV, track |
 | **Find jobs** | one source at a time, grouped: Germany (Arbeitsagentur, Personio, Workday), Europe (EURES internships, Adzuna, LinkedIn/Indeed), PhD & research (PhD positions via EURES, research institutes and new employers, graduate employer boards), US & Asia (USAJOBS, Adzuna, MyCareersFuture, market notes). Each source shows only its search fields; its checkboxes (countries, sites, sources, "only graduate titles"…) are under **Advanced filters ▸**, which shows what is ticked while closed. Starting a search switches to Jobs, where new rows appear in green |
 | **Applications** | application tracker and the CV & cover-letter generator |
+| **Skills** | for the jobs at or above a fit score (default 60): the skills you have, the ones you lack, and what to learn next (asked by 2+ of those jobs or 5+ of all ads), plus a per-job list. **Write word bank** saves the full `skill_bank.md`/`.csv` to the data folder |
+| **Screen documents** | pick a CV or letter (or **Latest output**), optionally a job ad (**Use selected job**), and **Screen**: ATS view, AI-flag chance and style notes. The deep AI check takes about 30 s per letter and 50 s per CV with `qwen3.5:4b` |
 | **New companies** | companies and startups newly hiring, and their job boards |
 | **Settings** | CV models and server, profile, API keys, daily sweep, SEC email, health checks |
 
@@ -398,7 +418,27 @@ python jobspy_provider.py search "robotics engineer" --location Berlin --pages 2
 python linkedin_jobs.py export jobs.csv
 python discover_jobs.py crawl wikidata yc hn --region germany   # find new employers
 python discover_jobs.py sites https://www.example-robotics.de   # read any company or lab site
+python skill_bank.py --out .               # skill word bank from the ads' requirement sections
 ```
+
+**Skill word bank** (`skill_bank.py`): reads only the requirement sections of the ads in
+your database ("Your profile", "What you bring", "Ihr Profil", "Anforderungen"; ads
+without one are skipped), cuts them into list items, strips lead-ins such as "experience
+with" or "sehr gute Kenntnisse in", and counts the skills left. German and English names
+of one skill are merged (Mechatronik = Mechatronics, Teamfähigkeit = Teamwork), and a
+skill must appear in ads of at least two employers, so one company's repeated blurb does
+not count. It writes `skill_bank.csv` and `skill_bank.md`: skill, category (technical,
+soft, field of study, language), number of ads, share, and whether your `profile.json`
+already has it. Every skill in your profile (skills lists, job tools, coursework, research
+interests, degree fields, languages) is in the bank too, with how many ads ask for it
+under any of its spellings ("ROS2" also counts "ROS 2" and "robot operating system",
+"Control Systems" also "Regelungstechnik"), so skills no ad mentions show up with 0.
+A third section goes through `ats_outputs/`: for each of your skills, how many of your
+past cover letters and recruiter messages named it, how often a bullet with it was moved
+to the top of its job in the CV, how many of those jobs asked for it and counted it as
+met, and which requirements were missing most often (a job run more than once counts
+once, its latest run).
+Offline, about a second for 500 ads.
 
 ---
 
@@ -581,6 +621,8 @@ Generated CVs and letters go to `ats_outputs\` in the project folder instead (se
 | `ats_latex.py` | LaTeX templates for CVs and letters, and per-market conventions (photo, date of birth, nationality) |
 | `fit_score.py` | 0–100 fit score, profile lookup, and suggested search keywords for your skills (ESCO + local model) |
 | `daily_sweep.py` | once-a-day sweep and Windows task |
+| `skill_bank.py` | skill word bank from the requirement sections of the saved ads |
+| `doc_screen.py` | Screen documents: text extraction, ATS checks, style and token-rank (GLTR) AI-likeness |
 | `system_checks.py` | the health checks (Settings): API, Ollama, hardware and pipeline |
 | `linkedin_jobs.py` | job model, SQLite store, shared HTTP helpers, LinkedIn APIs |
 | `eu_student_jobs.py` | EURES and student-job classification |
@@ -630,6 +672,31 @@ placeholder profile such as the example above instead of your real one.
 ## Recent changes
 
 **November 2026**
+- **Screen documents** page: ATS view and AI-likeness of any CV or letter (see
+  [Features](#features)). Sources: GLTR (Gehrmann et al. 2019), GPTZero's burstiness,
+  Wikipedia's "Signs of AI writing", MTLD (McCarthy & Jarvis 2010), Liang et al. 2023 on
+  detector bias, OpenCATS and OpenResume for how parsers read files.
+- **Styled CV and letter read cleanly by parsers**: the contact icons map to spaces in
+  the PDF text layer (pypdf read "♂phone +49 ..." and "/linkedin-in" before), and the
+  styled CV no longer hyphenates words across lines ("observa- tion").
+- **Skill word bank** (`python skill_bank.py`): the skills your saved ads ask for, counted
+  from their requirement sections only, with what your profile already covers.
+- **Weekly clean-up** of jobs older than a week that you do not track and whose ad
+  names no application deadline.
+- Letters drop a bare "I have experience with Python." when the body already shows that
+  work, and job titles in prose lose their gender tag ("Werkstudent (m/w/d)") and ad
+  decoration ("... Padawan Wanted -- Robotics Internship | Munich position").
+- Letter phrasing from the five-job test of 29 November: a project named after its result
+  ("Runner-up, NEO & NERC robotics competitions") reads "At the NEO & NERC robotics
+  competitions, ..." instead of repeating itself; a paragraph that opens with a bullet
+  names its job or project; "This involved ..." across a paragraph break, "I am seeking
+  the ...", "X employed me as ..." and an empty "I am interested in the work at X." are
+  said plainly or dropped.
+- One-line Personio ads with "Requirements:" written inline are read correctly (the
+  equal-opportunity text after "Not sure if you meet every single requirement?" was read
+  as the requirements), "a bachelor's or master's degree" no longer warns that a
+  master's is required, a company name is never a requirement, and the VLSI course no
+  longer counts as proof of VHDL, Verilog or FPGA.
 - **New default models**: `qwen3.5:4b` as judge and `gemma4:12b-it-qat` as letter writer,
   after side-by-side runs on the same ten jobs against the old pair (Qwen3-4B + Bonsai
   27B), `granite4.2:8b` as judge and `qwen3.5:9b` as writer (see

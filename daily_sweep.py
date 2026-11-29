@@ -32,7 +32,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from linkedin_jobs import Job, Store, apply_saved_api_keys, data_dir
+from linkedin_jobs import Job, Store, apply_saved_api_keys, data_dir, weekly_prune
 
 CONFIG_PATH = data_dir() / "sweep_config.json"
 STATE_PATH = data_dir() / "sweep_state.json"
@@ -160,6 +160,7 @@ def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None 
         from fit_score import load_default_scorer
         scorer = load_default_scorer()
         store = Store(str(DB_PATH), scorer=scorer.score if scorer else None)
+    weekly_prune(store, log)        # the scheduled task runs without the app
     started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
     counts: dict[str, dict] = {}
     stop = cancelled or threading.Event()

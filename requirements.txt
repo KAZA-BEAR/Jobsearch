@@ -1,4 +1,5 @@
 requests>=2.31.0
+pypdf>=5.0  # doc_screen.py: reads PDFs for the Screen documents tab
 pyinstaller>=6.3.0
 # No AI SDK needed - Ollama's local API is called over
 # plain urllib (zero extra dependencies).

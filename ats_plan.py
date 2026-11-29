@@ -99,6 +99,10 @@ def extract_requirements(job_description: str, call, log) -> list:
         quote = str(it.get("quote", "")).strip()
         if not skill or skill.lower() in seen:
             continue
+        # a company is not a skill: "Magazino GmbH" came back as a preferred
+        # requirement from the equal-opportunity text (2026-11-29)
+        if re.search(r"\b(gmbh|ag|se|inc|ltd|llc|kg|co\.?)\s*$", skill, re.I):
+            continue
         if not quote or not _quoted(quote, hay):
             dropped.append(skill)
         elif _DEGREE_LINE.search(_sentence_of(quote, hay)):
@@ -231,7 +235,29 @@ def job_identity(job_description: str, call) -> dict:
            _norm(str(found.get(k, ""))) in hay else "" for k in ("role", "company")}
     if role:
         out["role"] = role
+    if _NOT_EMPLOYER.search(out["company"]):
+        out["company"] = ""
+    if not out["company"]:
+        out["company"] = _employer_line(job_description)
     return out
+
+
+# A programme the role is part of, not who employs the person: "TUM Graduate School"
+# was taken as the employer of a professorship's PhD post (2026-11-13).
+_NOT_EMPLOYER = re.compile(r"graduate school|graduiertenschule|doctoral (?:programme|program|school)|"
+                           r"promotionsprogramm", re.I)
+# A university unit named on its own line: "Professorship for Autonomous Vehicle Systems"
+_UNIT_LINE = re.compile(r"^(?:professorship|professur|chair|lehrstuhl|institute|institut|"
+                        r"laboratory|lab|research group|forschungsgruppe)\b", re.I)
+
+
+def _employer_line(job_description: str) -> str:
+    """The first short ad line that names a chair, professorship, lab or institute, or ""."""
+    for line in job_description.splitlines():
+        text = line.strip(" *#-•\t")
+        if _UNIT_LINE.match(text) and 2 <= len(text.split()) <= 10 and not _NOT_EMPLOYER.search(text):
+            return text
+    return ""
 
 
 # ----------------------------------------------------------- 3. gap analysis
@@ -347,11 +373,20 @@ def analyse_gaps(profile: dict, requirements: list, call, log,
                     if w.lower() not in checks._STOP and w.lower() not in _GENERIC]
         # every part of the skill: its vocabulary terms and its other words
         parts = [pats for _k, pats in terms] + [[_word_rx(w)] for w in leftover]
-        # A skill named literally in a job title / project name / line counts too.
+        # A skill named literally in a project name / degree / line counts too. A job
+        # title alone does not: "Artificial Intelligence Engineer @ SOCO" proved
+        # "artificial intelligence" with an ANSYS-workflow bullet (TUM, 2026-11-13).
+        # Such a title match is kept below as "likely", for the candidate to judge.
+        def says(label, line, w):
+            return _word_rx(w).search(line if " @ " in label else f"{label} {line}")
         literal = [f"{label}: {line}" for label, line in units
-                   if leftover and all(_word_rx(w).search(f"{label} {line}") for w in leftover)]
+                   if leftover and all(says(label, line, w) for w in leftover)]
+        title_only = [f"{label}: {line}" for label, line in units if leftover and " @ " in label
+                      and all(_word_rx(w).search(label.split(" @ ")[0]) for w in leftover)]
         if literal:
             lines, leftover = literal + lines, []
+        elif title_only and not lines:
+            lines = title_only[:1]           # words still unmatched -> "likely" below
         # A job or project bullet naming every word of the skill is better proof than
         # a skills list: "PCB design" was proven by "Skills: PCB troubleshooting ..."
         # while "designed and manufactured 2-layer PCBs" went unused, and the letter
@@ -515,6 +550,28 @@ def _mark_alternatives(reqs: list, job_description: str) -> None:
                 r.update(status="alternative", evidence=[f"met via {met[0]['skill']} "
                                                          f"(the ad accepts either)"])
                 break
+    # "C/C++", "Python/MATLAB": a slash pair is either/or too. "C" from "C/C++" stood as
+    # "? check" with no proof beside a proven C++ (TUM, 2026-11-13).
+    pairs = [[t.strip().lower() for t in re.split(r"\s*/\s*", m)]
+             for m in re.findall(r"[A-Za-z][\w+#.]*(?:\s*/\s*[A-Za-z][\w+#.]*)+", job_description or "")]
+    # ... and so is a list of examples in brackets: "Very good programming skills (e.g.
+    # Matlab, Python, C, C++)" - any one of them meets the line (AVS ad, 2026-11-15)
+    for intro, items in re.findall(r"\(\s*(e\.\s?g\.|z\.\s?b\.|such as|for example|wie)?\s*([^()]{2,120})\)",
+                                   job_description or "", re.I):
+        tokens = [t.strip(" .").lower() for t in re.split(r",|\bor\b|\boder\b|\band\b|\bund\b", items) if t.strip(" .")]
+        if len(tokens) >= 2 and (intro or len(tokens) >= 3) and all(len(t.split()) <= 3 for t in tokens):
+            pairs.append(tokens)
+    have = {o["skill"].strip().lower(): o["skill"] for o in reqs if o["status"] == "have"}
+    for r in reqs:
+        if r["status"] in ("have", "alternative"):
+            continue
+        for tokens in pairs:
+            if r["skill"].strip().lower() in tokens:
+                other = next((have[t] for t in tokens if t in have and t != r["skill"].strip().lower()), "")
+                if other:
+                    r.update(status="alternative",
+                             evidence=[f"met via {other} (the ad accepts either)"])
+                    break
 
 
 def coverage(requirements: list) -> dict:

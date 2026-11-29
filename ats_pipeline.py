@@ -896,7 +896,16 @@ def _in_project(name: str) -> str:
     goes in quotes: "In my Runner-up, NEO & NERC robotics competitions project"
     read as broken English (Fraunhofer, 2026-10-21)."""
     name = name.strip()
+    won = _ACHIEVEMENT.match(name)
+    if won:          # "Runner-up, NEO & NERC robotics competitions" is a result, not a title
+        return f"At the {won.group(2)}"
     return f'In my project "{name}"' if re.search(r"[,;:]", name) else f"In my {name} project"
+
+
+# A project named after its result: 'In my project "Runner-up, NEO & NERC robotics
+# competitions", I was a Runner-up in the NEO & NERC robotics competitions.' (sewts, 2026-11-29)
+_ACHIEVEMENT = re.compile(r"^(runner-up|winner|finalist|first place|second place|third place)"
+                          r"\s*[,:\-–]\s*(?:the\s+)?(.+)$", re.I)
 
 
 def _place_phrase(line: str, profile: dict) -> str:
@@ -1709,6 +1718,9 @@ def _work_sentence(evidence: str, variant: int = 0) -> str:
     past = first.endswith("ed") or first in checks._IRREGULAR
     if label.startswith("Project: "):
         name = label[len("Project: "):]
+        if _ACHIEVEMENT.match(name):
+            return f"{_in_project(name)}, I {line}." if past else \
+                f"{_in_project(name)}, my work included {line}."
         if past:
             return (f"In my project \"{name}\", I {line}." if variant % 2 == 0
                     else f"For the project \"{name}\", I {line}.")
@@ -2093,6 +2105,64 @@ _EMPTY_LINE = re.compile(r"^(?:[^.]+ is my current (?:school|university)\.|This 
                          r"(?:is|was) part of\b.*)$", re.I)
 
 
+_BARE_SKILL = re.compile(
+    r"^I (?:also )?have (?:some |hands-on |practical |solid )?experience (?:with|in|using) "
+    r"([\w+#/.\- ,]{1,80}?)\.$", re.I)
+
+
+_EMPLOYED_ME = re.compile(r"^((?:The )?[A-Z][^,.]{2,60}?) (?:employed|hired) me as (an? [^.]+)\.$")
+_SEEKING = re.compile(r"^I am seeking the (.+?)(?: position| role)? at ([^.]+)\.$", re.I)
+_THIS_INVOLVED = re.compile(r"^(?:This|That|It) (?:also )?(?:involved|included|meant|required) (.+)\.$",
+                            re.I)
+
+
+def _bullet_owner(fragment: str, profile: dict) -> tuple[str, dict]:
+    """(bullet, job or project) whose bullet contains the fragment's first four words."""
+    key = " ".join(fragment.lower().split()[:4])
+    for item in (profile.get("experience") or []) + (profile.get("projects") or []):
+        for b in item.get("bullets") or []:
+            if key and key in b.lower():
+                return b, item
+    return "", {}
+
+
+def _bullet_with(fragment: str, profile: dict) -> str:
+    """The profile bullet that contains the fragment's first four words, or ''."""
+    return _bullet_owner(fragment, profile)[0]
+
+
+def _with_place(sentence: str, profile: dict, before: str = "") -> str:
+    """'I integrated object detection ...' opening a paragraph, with no place named,
+    gets its job or project in front (Franka, 2026-11-29: the UAV project's bullet
+    stood alone after the Robotics Lab paragraph)."""
+    m = re.match(r"^I ([a-z]\w+ed|built|wrote|led|made|ran|taught|won) (.+)$", sentence)
+    if not m or _names_place(sentence, profile):
+        return sentence
+    bullet, item = _bullet_owner(f"{m.group(1)} {m.group(2)}", profile)
+    if not item:
+        return sentence
+    # the paragraph before already ends at that place: "As an AI Engineer at SOCO ...,
+    # I automated ..." then "I wrote and debugged C++/Python code ..." (RobCo, 2026-10)
+    owner = str(item.get("name") or item.get("employer") or "").split(",")[0].strip()
+    if owner and owner.lower() in before.lower():
+        return sentence
+    if "name" in item:
+        return f"{_in_project(item['name'])}, {sentence}"
+    employer = str(item.get("employer", "")).strip()
+    if not employer:
+        return sentence
+    the = "the " if employer.split()[0].lower() in _PLACE_ARTICLE else ""
+    return f"At {the}{employer}, {sentence}"
+
+
+_EMPTY_INTEREST = re.compile(
+    r"^I am (?:very |also |particularly |really )?(?:interested in|drawn to|excited about) "
+    r"(?:the |your )?(?:work|company|team|mission|role|position|opportunity)"
+    r"(?: (?:at|of|with) [^.,]{1,40})?\.$", re.I)
+_RESULT_TWICE = re.compile(r'^(?:In my project|For the project|At the) "?([^"]+?)"?, I (?:was|became|'
+                           r'finished as|achieved) (.+)\.$', re.I)
+
+
 def _plain_phrasing(text: str, profile: dict) -> str:
     """The Gemma 4 writer's stiff turns, said plainly (10 new jobs, 2026-11-08):
     "<place> was my workplace as <role>." -> "I worked as <role> at <place>.", empty
@@ -2109,6 +2179,53 @@ def _plain_phrasing(text: str, profile: dict) -> str:
                 s = f"I worked as {m.group('role')} at {the}{place}."
             if _EMPTY_LINE.match(s):
                 continue
+            # "I have experience with Python." as a paragraph of its own, under a body
+            # that already showed the Python work (Hoffmann SE, 2026-11-18): a bare
+            # claim adds nothing once every skill it names is said elsewhere.
+            # "I am interested in the work at sewts." as a paragraph of its own says
+            # nothing the letter has not (sewts, 2026-11-29)
+            if _EMPTY_INTEREST.match(s):
+                continue
+            m = _SEEKING.match(s)
+            if m:
+                s = f"I am applying for the {m.group(1)} position at {m.group(2)}."
+            # A paragraph that opens "This involved flight testing, validation and
+            # performance evaluation." points back across the paragraph break; the
+            # profile bullet it came from says it whole (ASML, 2026-11-29).
+            m = _THIS_INVOLVED.match(s) if not sents else None
+            if m:
+                bullet = _bullet_with(m.group(1), profile)
+                if bullet:
+                    s = "I " + _lower_first(bullet.rstrip(".")) + "."
+            m = _EMPLOYED_ME.match(s)
+            if m:      # "SOCO Engineers GmbH employed me as an AI Engineer." said plainly
+                place = m.group(1).strip()
+                the = "the " if place.split()[0].lower() in _PLACE_ARTICLE else ""
+                s = f"I worked as {m.group(2)} at {the}{place}."
+            if not sents and out:              # a later paragraph's opening sentence
+                s = _with_place(s, profile, out[-1])
+                # "At the Robotics Lab, ..., I also coordinated ..." opening a paragraph
+                # with nothing before it at that place (Magazino, 2026-11-29)
+                m = re.match(r"^(?:At|As an? [^,]+ at) (?:the )?([^,]+)(?:, [^,]+)?, I also ", s)
+                if m and m.group(1).lower() not in out[-1].lower():
+                    s = s.replace(", I also ", ", I ", 1)
+            m = _RESULT_TWICE.match(s)
+            if m:
+                won = _ACHIEVEMENT.match(m.group(1))
+                event = won.group(2).rstrip(".") if won else ""
+                at = m.group(2).lower().find(event.lower()) if won else -1
+                if at >= 0:
+                    # what follows the event stays: "... and created robots for national
+                    # competitions across the country" (Magazino, 2026-11-29)
+                    tail = m.group(2)[at + len(event):]
+                    s = f"I was a {won.group(1).lower()} at the {event}{tail}."
+            m = _BARE_SKILL.match(s)
+            if m:
+                rest = (text or "").replace(s, " ")
+                names = [n.strip() for n in re.split(r",|\band\b", m.group(1)) if n.strip()]
+                if names and all(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", rest, re.I)
+                                 for n in names):
+                    continue
             if sents and re.match(r"^(?:There|In that role), I also ", s) and re.search(
                     r"\bI (?:served|worked) as [^,]*\.$", sents[-1]):
                 s = s.replace(" I also ", " I ", 1)
@@ -2542,6 +2659,15 @@ def _true_role(text: str, role: str) -> str:
     """The job title's words as the ad spells them: the writer turned "Praktikum"
     into "Practikum" (ZEISS, 2026-10-04). Only near-misses of a title word
     (one or two letters off) are put back."""
+    # gender tags stay in the ad, not in prose: "the Werkstudent (m/w/d) Embedded
+    # Software at Hoffmann SE" (recruiter message, 2026-11-18)
+    text = re.sub(r"\s*\((?:[mwfdx]\s*/\s*){2,3}[mwfdx]\)|\s*\((?:all genders|gn\*?)\)", "",
+                  text or "", flags=re.I)
+    # Ad-title decoration is not part of the job's name (sewts, 2026-11-29): "...
+    # Hardware Grasshopper wanted position", "Physical AI Padawan Wanted -- Robotics
+    # Internship | Munich position"
+    text = re.sub(r"\s+wanted(?=\s*(?:position|role|job|--|–|—|-\s|\||,|\.))", "", text, flags=re.I)
+    text = re.sub(r"\s*\|\s*[A-ZÄÖÜ][\w .,/&-]{1,40}?(?=\s+(?:position|role|job|at|bei)\b)", "", text)
     words = {w for w in re.findall(r"[A-Za-zÄÖÜäöüß]{6,}", role or "")}
     if not words:
         return text

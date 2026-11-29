@@ -124,7 +124,10 @@ _KNOWN_HEADING = re.compile(
     r"What we expect|What we offer|We offer|Our offer|Nice to have|Requirements|"
     r"Qualifications|"
     r"Deine Aufgaben|Ihre Aufgaben|Dein Profil|Ihr Profil|Wir bieten|Das bieten wir|"
-    r"Was dich erwartet|Was Sie erwartet)(?=\s+[A-ZÄÖÜ(])"
+    r"Was dich erwartet|Was Sie erwartet|What we have to offer)"
+    # "... in the head or home office Requirements: You have a bachelor's ..." (Magazino,
+    # Personio, 2026-11-29): the colon came first and the heading was not found
+    r":?(?=\s+[A-ZÄÖÜ(])"
     # Fraunhofer's fixed headings, followed by a lower-case word as often as not:
     # "... Hier sorgen Sie für Veränderung Mitarbeit in Forschungsprojekten ...
     # Hiermit bringen Sie sich ein abgeschlossenes wissenschaftliches Hochschulstudium
@@ -211,8 +214,11 @@ _REQ_HEADING = re.compile(
     r"wünschenswert|"
     r"kenntnisse)", re.I)
 # "If your profile matches the requirements, please upload ..." is about applying.
+# "Not sure if you meet every single requirement?" introduces encouragement and the
+# equal-opportunity text (Magazino, 2026-11-29).
 _NOT_REQ_HEADING = re.compile(r"(upload|documents|how to apply|send us|submit|unterlagen|"
-                              r"bewerben|we offer|wir bieten|benefits)", re.I)
+                              r"bewerben|we offer|wir bieten|benefits|not sure|every single|"
+                              r"tick every|don't meet|do not meet|nicht alle)", re.I)
 
 
 def _is_heading(line: str) -> bool:
@@ -314,7 +320,9 @@ def degree_warning(job_description: str, profile: dict) -> str:
         return ""
     # "A completed university degree (Master's / Bachelor's)" (DLR ad): a finished
     # bachelor's is enough, so no warning for a candidate who has one.
-    if re.search(r"bachelor|\bb\.?\s?(sc|eng|a)\b", body[m.start():m.end() + 150], re.I):
+    # ... and "a bachelor's or master's degree in robotics" (Magazino, 2026-11-29),
+    # where "bachelor's" stands before the match
+    if re.search(r"bachelor|\bb\.?\s?(sc|eng|a)\b", body[max(0, m.start() - 40):m.end() + 150], re.I):
         bachelors = [e for e in profile.get("education") or []
                      if re.match(r"\s*(b\.?\s?(sc|eng|a)\b|bachelor)", e.get("degree", ""), re.I)]
         if any(str(e.get("status", "")).lower() == "completed" for e in bachelors):

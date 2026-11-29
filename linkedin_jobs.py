@@ -130,6 +130,28 @@ SCRAPED_FIELDS = (
 STATUSES = ("saved", "applied", "interview", "offer", "rejected", "withdrawn")
 
 
+# A posting that names an application deadline is kept past the weekly clean-up. A
+# deadline word counts only with a date right beside it: "Bewerbungsfrist:" with no date
+# (a Fraunhofer template), "befristet bis zum 30.06.2027" (contract end) and "vom 1.
+# August bis zum 30. September" (a period) are no deadlines (real ads, 2026-11-29).
+_DEADLINE_WORD = re.compile(
+    r"\b(?:application\s+)?deadline\b|\bapply\s+(?:by|before|until|no\s+later\s+than)\b|"
+    r"\bclosing\s+date\b|\bapplications?\s+(?:close|closes|are\s+accepted\s+until|until)\b|"
+    r"\bbewerbungs(?:frist|schluss|ende)\b|\bausschreibungsfrist\b|\beinsendeschluss\b|"
+    r"\bbewerb\w*[^.\n]{0,60}?\bbis\b|\bbis\b[^.\n]{0,40}?\beingereicht\b", re.I)
+_MONTH = r"(?:jan|feb|m(?:a|ä)r|apr|ma[iy]|jun|jul|aug|sep|o[ck]t|nov|de[cz])\w*"
+_DATE = re.compile(rf"\b\d{{1,2}}\s*[./]\s*\d{{1,2}}\b|\b\d{{1,2}}\.?\s*{_MONTH}|\b{_MONTH}\s+\d{{1,2}}\b|"
+                   r"\b20\d\d-\d\d-\d\d\b", re.I)
+
+
+def names_deadline(text: str) -> bool:
+    """The posting names an application deadline with a date (English or German)."""
+    for m in _DEADLINE_WORD.finditer(text or ""):
+        if _DATE.search(text[m.start():m.end() + 60]):
+            return True
+    return False
+
+
 class Store:
     """SQLite-backed job store.
 
@@ -261,6 +283,21 @@ class Store:
             self.conn.commit()
         return n
 
+    def prune_stale(self, days: int = 7) -> int:
+        """Delete untracked jobs first seen more than `days` ago whose posting names no
+        application deadline. A posting with a deadline stays until you remove it, and a
+        tracked job (applied, interview, ...) is never touched."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT job_id, title, description FROM jobs WHERE (status IS NULL OR status = '') "
+                "AND first_seen < ?", (cutoff,)).fetchall()
+            stale = [r["job_id"] for r in rows
+                     if not names_deadline(f"{r['title'] or ''}\n{r['description'] or ''}")]
+            self.conn.executemany("DELETE FROM jobs WHERE job_id = ?", [(j,) for j in stale])
+            self.conn.commit()
+        return len(stale)
+
     def stats(self) -> dict:
         with self.lock:
             total = self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
@@ -384,6 +421,26 @@ def load_settings() -> dict:
         return json.loads(settings_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def weekly_prune(store: "Store", log=print, days: int = 7) -> int | None:
+    """Once a week (at app start or in the daily sweep, whichever comes first): remove
+    untracked jobs seen more than `days` ago that name no application deadline.
+    Returns how many were removed, or None when the last clean-up is under a week old."""
+    settings = load_settings()
+    last = settings.get("last_prune", "")
+    now = datetime.now(timezone.utc)
+    try:
+        if last and now - datetime.fromisoformat(last) < timedelta(days=7):
+            return None
+    except ValueError:
+        pass
+    n = store.prune_stale(days)
+    settings["last_prune"] = now.isoformat(timespec="seconds")
+    settings_path().write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    log(f"[clean-up] Weekly check: removed {n} job(s) older than {days} days without an "
+        "application deadline (tracked jobs and jobs with a deadline are kept).")
+    return n
 
 
 def apply_saved_api_keys() -> None:

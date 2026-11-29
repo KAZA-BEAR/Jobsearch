@@ -215,6 +215,11 @@ def contact(p: dict) -> list:
 
 _ICONS = {"location": r"\faMapMarker*", "phone": r"\faPhone", "email": r"\faEnvelope",
           "linkedin": r"\faLinkedinIn"}
+# The icons' glyph names (fontawesome5's .enc files) read as a space in the text
+# layer: without this pypdf read the contact line as "♂¶ap-¶arker-alt Straubing,
+# Germany ♂phone +49 ... /linkedin-in" (Screen documents tab, 2026-11-29).
+ICON_TEXT_MAP = "\n".join(r"\pdfglyphtounicode{%s}{0020}" % g for g in (
+    "map-marker", "map-marker-alt", "phone", "phone-alt", "envelope", "linkedin-in"))
 
 
 def _contact_link(kind: str, text: str) -> str:
@@ -313,6 +318,7 @@ STYLED_PREAMBLE = r"""% Styled CV -- keeps the candidate's original visual templ
 % ligatures stay for looks, but the text layer reads "fl"/"fi" (not "workows")
 \input{glyphtounicode}
 \pdfgentounicode=1
+<<iconmap>>
 \usepackage{xcolor}
 \usepackage{titlesec}
 \usepackage{enumitem}
@@ -322,6 +328,8 @@ STYLED_PREAMBLE = r"""% Styled CV -- keeps the candidate's original visual templ
 \usepackage{fontawesome5}
 \usepackage[hidelinks]{hyperref}
 \setlength{\emergencystretch}{2em}
+% no word is split across lines: parsers read "observa-" and "tion" as two words
+\hyphenpenalty=10000 \exhyphenpenalty=10000
 \definecolor{titleblue}{HTML}{00199e}
 \definecolor{subtitleblue}{HTML}{2ec1e0}
 \definecolor{darktext}{HTML}{222222}
@@ -343,7 +351,7 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
     t = _t(lang)
     p = profile["personal"]
     r = pkg["resume"]
-    out = [STYLED_PREAMBLE]
+    out = [fill(STYLED_PREAMBLE, iconmap=ICON_TEXT_MAP)]
     a = out.append
 
     if region.photo and has_photo:
@@ -489,6 +497,7 @@ COVER_STYLED_MAIN = r"""% Styled cover letter -- based on the candidate's existi
 % ligatures stay for looks, but the text layer reads "fl"/"fi"
 \input{glyphtounicode}
 \pdfgentounicode=1
+<<iconmap>>
 \usepackage[empty]{fullpage}
 \usepackage[hidelinks]{hyperref}
 \usepackage{graphicx}
@@ -523,6 +532,8 @@ COVER_STYLED_MAIN = r"""% Styled cover letter -- based on the candidate's existi
 
 \vspace{-0.1in}\recipient\\
 \company\\
+% the street only when info.tex gives one (it was never printed, 2026-11-13)
+\setbox0\hbox{\street}\ifdim\wd0>0pt \street\\\fi
 \city\\
 
 \vspace{-0.1in}\salutation,\\
@@ -570,7 +581,7 @@ def render_cover_letter_styled(pkg, profile, lang: str = "en", has_signature: bo
     p = profile["personal"]
     m = pkg["meta"]
     recipient, salutation = _salutation(m.get("recipient"), lang)
-    main = fill(COVER_STYLED_MAIN, signature=(
+    main = fill(COVER_STYLED_MAIN, iconmap=ICON_TEXT_MAP, signature=(
         r"\vspace{0.1in}\includegraphics[width=1.5in]{sig.png}\vspace{0.1in}"
         if has_signature else r"\vspace{0.4in}"))
     info = fill(

@@ -457,11 +457,17 @@ def translate_skills_prompt(names: list) -> str:
 
 
 # A pasted ad has no "Position: / Company:" header, so the letter had no addressee.
-IDENTITY = """From this job ad, copy the job title and the name of the hiring company exactly
-as they are written in the ad. Use "" for anything the ad does not state.
+IDENTITY = """From this job ad, copy the job title and the name of the hiring organisation
+exactly as they are written in the ad. Use "" for anything the ad does not state.
+- "company": who employs the person - the company, or at a university the chair,
+  professorship, lab or institute (e.g. "Professorship for Autonomous Vehicle Systems").
+  Not a graduate school, doctoral programme, partner company, funder or team the role
+  is part of.
 
 JOB AD:
 {ad}"""
+# ("TUM Graduate School" came back as the employer of a TUM professorship's PhD post:
+# the ad offers "integration into the TUM Graduate School", 2026-11-13.)
 
 IDENTITY_SCHEMA = {
     "type": "object", "required": ["role", "company"],

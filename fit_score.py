@@ -85,7 +85,9 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "signal & image processing": ("signal processing", "signalverarbeitung", "image processing"),
     "pcb troubleshooting & re-soldering": ("pcb", "leiterplatte", "löten", "soldering"),
     "oscilloscope & function generator": ("oscilloscope", "oszilloskop", "messtechnik"),
-    "vlsi design and verification": ("vlsi", "fpga", "vhdl", "verilog"),
+    # Not "vhdl"/"verilog"/"fpga": the course name proves none of them, and the alias
+    # reported VHDL as "have" for the ASML ad (2026-11-29).
+    "vlsi design and verification": ("vlsi",),
     "digital integrated circuits": ("asic", "integrated circuit"),
     "uav": ("uav", "drone", "drohne", "unmanned"),
 }

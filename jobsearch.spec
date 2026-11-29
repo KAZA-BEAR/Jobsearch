@@ -42,6 +42,9 @@ a = Analysis(
         'fit_score',
         'daily_sweep',
         'system_checks',
+        'doc_screen',
+        'skill_bank',
+        'pypdf',
         'xml.etree.ElementTree',
         'email.utils',
         # requests pulls these in dynamically

@@ -29,7 +29,7 @@ from tkinter import font as tkfont
 
 from linkedin_jobs import (Store, Job, STATUSES, age_hours, data_dir, parse_posted,
                            apply_saved_api_keys, outputs_dir,
-                           load_settings, settings_path)
+                           load_settings, settings_path, weekly_prune)
 from eu_student_jobs import (MARKETS, KINDS, EuresProvider, classify, is_student_suitable,
                              matches_field,
                              ADZUNA_EUROPE, ADZUNA_EU_DEFAULTS, keep_adzuna_europe)
@@ -80,6 +80,8 @@ from fit_score import (FitScorer, default_profile_path, is_bundled_copy, load_de
 import daily_sweep
 import fit_score
 import system_checks
+import doc_screen
+import skill_bank
 
 # board.country ("DE", "US", "JP", ...) -> jobspy's expected country_indeed spelling
 JOBSPY_COUNTRY_NAMES = {**EU_COUNTRY_NAMES, **US_ASIA_COUNTRY_NAMES}
@@ -206,6 +208,8 @@ class App(tk.Tk):
 
         self._build_style()
         self._build_layout()
+        # weekly: old jobs without an application deadline go (tracked ones stay)
+        weekly_prune(self.store, log=self.log)
         self.after(120, self._drain)
         self.load_saved()
         self.after(1500, self._maybe_auto_sweep)
@@ -343,7 +347,8 @@ class App(tk.Tk):
     # ---------------- layout ----------------
 
     NAV = (("jobs", "Jobs"), ("find", "Find jobs"), ("apps", "Applications"),
-           ("companies", "New companies"), ("settings", "Settings"))
+           ("screen", "Screen documents"), ("skills", "Skills"), ("companies", "New companies"),
+           ("settings", "Settings"))
 
     def _build_layout(self) -> None:
         self._page = ""
@@ -367,6 +372,8 @@ class App(tk.Tk):
         self._page_settings(self.pages["settings"])
         self._tab_apps(self.pages["apps"])
         self._tab_radar(self.pages["companies"])
+        self._page_screen(self.pages["screen"])
+        self._page_skills(self.pages["skills"])
         self.show_page("jobs")
         self._sweep_refresh_status()
 
@@ -427,6 +434,8 @@ class App(tk.Tk):
             self._nav_paint(k)
         if key == "apps":
             self.refresh_tracker()
+        if key == "skills" and not getattr(self, "_skills_loaded", False):
+            self.refresh_skills()
 
     def _header(self, parent, title: str, subtitle: str = "") -> ttk.Frame:
         """Page title on the left; returns the right-hand slot for page actions."""
@@ -2205,6 +2214,303 @@ class App(tk.Tk):
         ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="right", padx=6)
 
     # ---------------- tab: company radar ----------------
+
+    # ---------------- page: skills ----------------
+
+    def _page_skills(self, page) -> None:
+        slot = self._header(page, "Skills",
+                            "what your good-fit jobs ask for: what you have, lack and should learn")
+        ttk.Button(slot, text="Write word bank", command=self.write_skill_bank).pack(side="right")
+        top = ttk.Frame(page)
+        top.pack(fill="x")
+        ttk.Label(top, text="Jobs with fit ≥").pack(side="left")
+        self.sk_fit = tk.IntVar(value=60)
+        ttk.Spinbox(top, from_=0, to=100, increment=5, textvariable=self.sk_fit,
+                    width=5).pack(side="left", padx=6)
+        self.sk_go = ttk.Button(top, text="Refresh", style="Run.TButton", command=self.refresh_skills)
+        self.sk_go.pack(side="left", padx=(4, 12))
+        self.sk_status = tk.StringVar(value="")
+        ttk.Label(top, textvariable=self.sk_status, style="Muted.TLabel").pack(side="left")
+
+        cols = ttk.Frame(page)
+        cols.pack(fill="both", expand=True, pady=(10, 0))
+        self.sk_trees = {}
+        for i, (key, title, heads) in enumerate((
+                ("learn", " Learn next ", (("skill", "Skill", 190), ("jobs", "Jobs", 50),
+                                           ("ads", "All ads", 60), ("where", "e.g.", 170))),
+                ("lack", " You lack ", (("skill", "Skill", 200), ("jobs", "Jobs", 50),
+                                        ("ads", "All ads", 60))),
+                ("have", " You have ", (("skill", "Skill", 190), ("jobs", "Jobs", 50),
+                                        ("share", "Share", 60))))):
+            box = ttk.LabelFrame(cols, text=title, padding=6)
+            box.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            cols.columnconfigure(i, weight=3 if key == "learn" else 2)
+            tree = ttk.Treeview(box, columns=[h[0] for h in heads], show="headings", height=10)
+            for name, label, width in heads:
+                tree.heading(name, text=label)
+                tree.column(name, width=width, anchor="w" if name in ("skill", "where") else "center",
+                            stretch=name in ("skill", "where"))
+            sb = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=sb.set)
+            tree.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            tree.tag_configure("language", foreground=self.WARN)
+            tree.tag_configure("soft", foreground=self.MUTED)
+            self.sk_trees[key] = tree
+        cols.rowconfigure(0, weight=1)
+
+        jobs = ttk.LabelFrame(page, text=" Per job ", padding=6)
+        jobs.pack(fill="both", expand=True, pady=(10, 0))
+        heads = (("fit", "Fit", 45), ("job", "Job", 300), ("have", "You have", 260), ("lack", "You lack", 360))
+        self.sk_jobs = ttk.Treeview(jobs, columns=[h[0] for h in heads], show="headings", height=7)
+        for name, label, width in heads:
+            self.sk_jobs.heading(name, text=label)
+            self.sk_jobs.column(name, width=width, anchor="center" if name == "fit" else "w",
+                                stretch=name != "fit")
+        sb = ttk.Scrollbar(jobs, orient="vertical", command=self.sk_jobs.yview)
+        self.sk_jobs.configure(yscrollcommand=sb.set)
+        self.sk_jobs.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        ttk.Label(page, text="Skills are looked up in each ad's requirement section; jobs you ran the CV "
+                             "tailor on add its model-checked requirement table. Grey = soft skill, "
+                             "amber = language. Only add a skill to profile.json once it is true.",
+                  style="Muted.TLabel", wraplength=1000, justify="left").pack(fill="x", pady=(6, 0))
+
+    def _skill_inputs(self):
+        try:
+            min_fit = int(self.sk_fit.get())
+        except (tk.TclError, ValueError):
+            min_fit = 60
+        path = self.ats_profile_path.get().strip() or str(default_profile_path())
+        return min_fit, Path(path)
+
+    def refresh_skills(self) -> None:
+        self._skills_loaded = True
+        min_fit, profile_path = self._skill_inputs()
+        self.sk_go.configure(state="disabled")
+        self.sk_status.set("Reading the job ads…")
+
+        def work():
+            try:
+                profile = json.loads(profile_path.read_text(encoding="utf-8"))
+                rows = skill_bank.load_rows(skill_bank.default_db(), with_fit=True)
+                gaps = skill_bank.skill_gaps(rows, profile, min_fit, outputs_dir())
+                self._ui(lambda: self._show_skills(gaps))
+            except Exception as exc:
+                err = f"Could not build the skill lists: {exc}"
+                self._ui(lambda: self.sk_status.set(err))
+            finally:
+                self._ui(lambda: self.sk_go.configure(state="normal"))
+        threading.Thread(target=work, daemon=True, name="skill-gaps").start()
+
+    def _show_skills(self, gaps: dict) -> None:
+        for tree in list(self.sk_trees.values()) + [self.sk_jobs]:
+            tree.delete(*tree.get_children())
+        for r in gaps["learn"]:
+            self.sk_trees["learn"].insert("", "end", tags=(r["category"],), values=(
+                r["skill"], r["jobs"], r["all_ads"], ", ".join(r["companies"])))
+        for r in gaps["lack"]:
+            self.sk_trees["lack"].insert("", "end", tags=(r["category"],),
+                                         values=(r["skill"], r["jobs"], r["all_ads"]))
+        for r in gaps["have"]:
+            self.sk_trees["have"].insert("", "end", tags=(r["category"],),
+                                         values=(r["skill"], r["jobs"], f"{r['share']}%"))
+        for j in sorted(gaps["jobs"], key=lambda j: -(j["fit"] or 0)):
+            self.sk_jobs.insert("", "end", values=(
+                j["fit"], f"{j['title']} @ {j['company']}", ", ".join(j["have"]) or "-",
+                ", ".join(j["lack"]) or "-"))
+        n = len(gaps["jobs"])
+        self.sk_status.set(f"{n} job(s) with fit ≥ {gaps['min_fit']} · {len(gaps['have'])} of your "
+                           f"skills asked for · {len(gaps['lack'])} missing · "
+                           f"{len(gaps['learn'])} worth learning")
+
+    def write_skill_bank(self) -> None:
+        """The full word bank (all ads, your profile, past applications, gaps) as
+        skill_bank.md and .csv in the data folder, then opens the .md."""
+        min_fit, profile_path = self._skill_inputs()
+        self.sk_status.set("Writing the word bank…")
+
+        def work():
+            try:
+                profile = json.loads(profile_path.read_text(encoding="utf-8"))
+                db = skill_bank.default_db()
+                bank, used, mine = skill_bank.build(skill_bank.load_rows(db), profile)
+                rows = skill_bank.load_rows(db, with_fit=True)
+                usage = skill_bank.usage_in_outputs(outputs_dir(), profile)
+                gaps = skill_bank.skill_gaps(rows, profile, min_fit, outputs_dir(), bank)
+                _csv, md = skill_bank.write(bank, used, len(rows), data_dir(), mine, usage, gaps)
+                self._ui(lambda: self.sk_status.set(f"Word bank written: {md}"))
+                self._ui(lambda: self.log(f"[skills] Word bank written to {md}"))
+                try:
+                    os.startfile(str(md))         # Windows: opens in the default app
+                except (AttributeError, OSError):
+                    pass
+            except Exception as exc:
+                err = f"Could not write the word bank: {exc}"
+                self._ui(lambda: self.sk_status.set(err))
+        threading.Thread(target=work, daemon=True, name="skill-bank").start()
+
+    # ---------------- page: screen documents ----------------
+
+    def _page_screen(self, page) -> None:
+        self._header(page, "Screen documents",
+                     "how an ATS reads a CV or letter, and whether it reads as AI-written")
+        top = ttk.Frame(page)
+        top.pack(fill="x")
+        ttk.Label(top, text="Document").pack(side="left")
+        self.scr_path = tk.StringVar()
+        ttk.Entry(top, textvariable=self.scr_path).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(top, text="Browse…", command=self._screen_browse).pack(side="left")
+        ttk.Button(top, text="Latest output", command=self._screen_latest).pack(side="left", padx=(6, 0))
+
+        opts = ttk.Frame(page)
+        opts.pack(fill="x", pady=(8, 0))
+        self.scr_deep = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opts, variable=self.scr_deep,
+                        text="Deep AI check: the judge model reads the text token by token "
+                             "(about 30-60 s)").pack(side="left")
+        self.scr_go = ttk.Button(opts, text="Screen", style="Run.TButton", command=self.run_screen)
+        self.scr_go.pack(side="right")
+
+        jd = ttk.LabelFrame(page, text=" Job ad (optional, for the keyword check) ", padding=6)
+        jd.pack(fill="x", pady=(8, 0))
+        row = ttk.Frame(jd)
+        row.pack(fill="x")
+        ttk.Button(row, text="Use selected job", command=self._screen_from_job).pack(side="right")
+        self.scr_job_label = tk.StringVar(value="Paste an ad, or pick a job under Jobs first.")
+        ttk.Label(row, textvariable=self.scr_job_label, style="Muted.TLabel").pack(side="left")
+        self.scr_job = tk.Text(jd, height=4, wrap="word", relief="flat", bg=self.FIELD, fg=self.TEXT,
+                               insertbackground=self.TEXT, font=("Segoe UI", 9))
+        self.scr_job.pack(fill="x", pady=(4, 0))
+
+        self.scr_out = tk.Text(page, wrap="word", relief="flat", bg=self.CARD, fg=self.TEXT,
+                               font=("Segoe UI", 10), padx=12, pady=10, state="disabled")
+        self.scr_out.pack(fill="both", expand=True, pady=(10, 0))
+        for tag, colour in (("ok", self.GOOD), ("warn", self.WARN), ("fail", self.BAD),
+                            ("low", self.GOOD), ("medium", self.WARN), ("high", self.BAD),
+                            ("muted", self.MUTED)):
+            self.scr_out.tag_configure(tag, foreground=colour)
+        self.scr_out.tag_configure("h", font=("Segoe UI Semibold", 12), spacing1=8, spacing3=4)
+        self.scr_out.tag_configure("big", font=("Segoe UI Semibold", 14))
+        ttk.Label(page, text=doc_screen.CAVEATS, style="Muted.TLabel", wraplength=900,
+                  justify="left").pack(fill="x", pady=(6, 0))
+
+    def _screen_browse(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Document to screen", initialdir=str(outputs_dir()),
+            filetypes=[("Documents", "*.pdf *.docx *.tex *.txt *.md"), ("All files", "*.*")])
+        if path:
+            self.scr_path.set(path)
+
+    def _screen_latest(self) -> None:
+        """The newest PDF the ATS tailor wrote, the CV first."""
+        pdfs = sorted(Path(outputs_dir()).glob("*/*.pdf"), key=lambda p: p.stat().st_mtime,
+                      reverse=True)
+        if not pdfs:
+            messagebox.showinfo("Screen documents", "No PDF in the ATS output folder yet.")
+            return
+        newest = pdfs[0].parent
+        pick = [p for p in pdfs if p.parent == newest]
+        pick.sort(key=lambda p: "letter" in p.name)
+        self.scr_path.set(str(pick[0]))
+
+    def _screen_from_job(self) -> None:
+        jobs = self._selected_jobs()
+        if not jobs:
+            messagebox.showinfo("Screen documents", "Select a job on the Jobs page first.")
+            return
+        job = jobs[0]
+        self.scr_job.delete("1.0", "end")
+        self.scr_job.insert("1.0", job.description or "")
+        self.scr_job_label.set(f"{job.title} · {job.company}")
+
+    def _screen_write(self, parts) -> None:
+        self.scr_out.configure(state="normal")
+        self.scr_out.delete("1.0", "end")
+        for text, tag in parts:
+            self.scr_out.insert("end", text, tag or ())
+        self.scr_out.configure(state="disabled")
+
+    def run_screen(self) -> None:
+        path = self.scr_path.get().strip().strip('"')
+        if not path or not Path(path).is_file():
+            messagebox.showinfo("Screen documents", "Pick a PDF, DOCX, TEX or TXT file first.")
+            return
+        job_text = self.scr_job.get("1.0", "end")
+        deep = self.scr_deep.get()
+        base_url = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
+        judge = (self.ats_model.get().strip() or DEFAULT_LOCAL_MODELS).split(",")[0].strip()
+        profile_path = self.ats_profile_path.get().strip() or str(default_profile_path())
+        self.scr_go.configure(state="disabled")
+        self._screen_write([("Reading the document…\n", "muted")])
+
+        def task(w: Worker) -> None:
+            try:
+                try:
+                    profile = json.loads(Path(profile_path).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    profile = None
+                doc = doc_screen.extract(path)
+                view = doc_screen.ats_view(doc, Path(path).name, profile, job_text)
+                style = doc_screen.style_report(doc["text"])
+                ranks, rank_error = None, ""
+                if deep and len(doc["text"].split()) >= 40:
+                    last = [0]
+
+                    def progress(done, total):
+                        pct = int(100 * done / max(1, total))
+                        if pct >= last[0] + 5:
+                            last[0] = pct
+                            self._ui(lambda p=pct: self.status.set(f"Deep AI check… {p}%"))
+                    try:
+                        w.log(f"[screen] Deep AI check with {judge}…")
+                        ranks = doc_screen.token_ranks(doc["text"], judge, base_url, progress,
+                                                       w.cancelled)
+                    except Exception as exc:          # server down, model missing, cancelled
+                        rank_error = str(exc)
+                level, why = doc_screen.verdict(style, ranks)
+                parts = [(f"{Path(path).name}\n", "h")]
+                parts += [("Chance of being flagged as AI-written: ", "big"),
+                          (f"{level.upper()}\n", ("big", level))]
+                parts += [(f"  • {r}\n", None) for r in why]
+                if rank_error:
+                    parts.append((f"  • deep check skipped: {rank_error}\n", "warn"))
+                parts.append(("\nHow an ATS reads it\n", "h"))
+                mark = {"ok": "✓", "warn": "!", "fail": "✗"}
+                for status, title, detail in view["rows"]:
+                    parts += [(f"  {mark[status]} {title}: ", status), (f"{detail}\n", None)]
+                kw = view.get("keywords")
+                if kw and kw["missing"]:
+                    parts.append((f"     not in the document: {', '.join(kw['missing'][:15])}\n", "muted"))
+                parts.append(("\nWriting style\n", "h"))
+                rname, rval = style["readability"]
+                parts.append((f"  predictability {style['score']}/100 · sentence-length variation "
+                              f"{style['burstiness']} · lexical diversity (MTLD) {style['mtld'] or 'n/a'}"
+                              f" · concrete sentences {style['concrete']:.0%}"
+                              + (f" · {rname} {rval}" if rname else "") + "\n", None))
+                if ranks:
+                    parts.append((f"  token ranks ({ranks['model']}, {ranks['tokens']} tokens): "
+                                  f"{ranks['top1']:.0%} first guess, {ranks['top10']:.0%} top 10, "
+                                  f"{ranks['rare']:.0%} outside top 20, perplexity "
+                                  f"{ranks['perplexity']}\n", None))
+                parts += [(f"  • {n}\n", "warn") for n in style["notes"]] or \
+                         [("  no style notes\n", "ok")]
+                for n in doc.get("notes") or []:
+                    parts.append((f"\n{n}", "muted"))
+                w.log(f"[screen] {Path(path).name}: AI-flag chance {level}, "
+                      f"{sum(r[0] != 'ok' for r in view['rows'])} ATS warning(s)")
+                self._ui(lambda: self._screen_write(parts))
+            except Exception as exc:
+                err = f"Could not screen {path}: {exc}"
+                self._ui(lambda: self._screen_write([(err + "\n", "fail")]))
+            finally:
+                self._ui(lambda: self.scr_go.configure(state="normal"))
+
+        self.worker = Worker(task, self.events)
+        self.worker.start()
+        self.progress.start(12)
+        self.cancel_btn.configure(state="normal")
+        self.status.set("Screening document…")
 
     def _tab_radar(self, f) -> None:
         self._header(f, "New companies", "employers that are new to you, and their job boards")
