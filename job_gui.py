@@ -11,11 +11,13 @@ can search or report is also reachable here.
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import os
 import queue
 import re
+import shutil
 import sys
 import threading
 import traceback
@@ -82,6 +84,7 @@ import fit_score
 import system_checks
 import doc_screen
 import skill_bank
+import profile_words
 
 # board.country ("DE", "US", "JP", ...) -> jobspy's expected country_indeed spelling
 JOBSPY_COUNTRY_NAMES = {**EU_COUNTRY_NAMES, **US_ASIA_COUNTRY_NAMES}
@@ -189,6 +192,188 @@ class Worker(threading.Thread):
 # --------------------------------------------------------------------------
 # Main window
 # --------------------------------------------------------------------------
+
+def _split_list(text: str) -> list[str]:
+    """'ROS2, Linux (Ubuntu, Debian), Git' -> ['ROS2', 'Linux (Ubuntu, Debian)', 'Git']:
+    commas inside brackets do not split."""
+    out, cur, depth = [], "", 0
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if ch in ",;" and depth <= 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    out.append(cur)
+    return [" ".join(x.split()) for x in out if x.strip()]
+
+
+class RecordList(ttk.Frame):
+    """A list of profile records (degrees, jobs, projects, ...) and a form for the
+    selected one. Keys the form does not show are kept as they are, so editing here
+    never drops a field profile.json has and the form doesn't know."""
+
+    STATUS = ("completed", "in progress", "discontinued")
+
+    def __init__(self, parent, fields, label_keys, new_label="(new entry)"):
+        super().__init__(parent)
+        self.fields, self.label_keys, self.new_label = fields, label_keys, new_label
+        self.items: list[dict] = []
+        self.cur: int | None = None
+        left = ttk.Frame(self)
+        left.pack(side="left", fill="y")
+        self.lb = tk.Listbox(left, width=36, exportselection=False, activestyle="none",
+                             relief="flat", highlightthickness=1)
+        self.lb.pack(fill="both", expand=True)
+        self.lb.bind("<<ListboxSelect>>", lambda _e: self._select())
+        btns = ttk.Frame(left)
+        btns.pack(fill="x", pady=(6, 0))
+        for text, cmd in (("Add", self.add), ("Remove", self.remove),
+                          ("Up", lambda: self.move(-1)), ("Down", lambda: self.move(1))):
+            ttk.Button(btns, text=text, command=cmd).pack(side="left", padx=(0, 4))
+        form = ttk.Frame(self)
+        form.pack(side="left", fill="both", expand=True, padx=(16, 0))
+        form.columnconfigure(1, weight=1)
+        self.widgets: dict[str, tuple] = {}
+        for r, (key, label, kind) in enumerate(fields):
+            ttk.Label(form, text=label).grid(row=r, column=0, sticky="nw", pady=4, padx=(0, 10))
+            if kind in ("lines", "text"):
+                w = tk.Text(form, height=6 if kind == "lines" else 3, wrap="word", relief="flat",
+                            undo=True, highlightthickness=1, font=("Segoe UI", 10))
+                w.grid(row=r, column=1, sticky="nsew", pady=4)
+                form.rowconfigure(r, weight=1 if kind == "lines" else 0)
+            elif kind == "status":
+                w = ttk.Combobox(form, values=self.STATUS)
+                w.grid(row=r, column=1, sticky="ew", pady=4)
+            else:
+                w = ttk.Entry(form)
+                w.grid(row=r, column=1, sticky="ew", pady=4)
+            self.widgets[key] = (w, kind)
+        hints = []
+        if any(k == "list" for _a, _b, k in fields):
+            hints.append("Lists: separate with commas.")
+        if any(k == "lines" for _a, _b, k in fields):
+            hints.append("Bullets: one per line.")
+        if hints:
+            ttk.Label(form, text="  ".join(hints), style="Muted.TLabel").grid(
+                row=len(fields), column=1, sticky="w", pady=(2, 0))
+        self._enable(False)
+
+    # ---- values in and out of the form ----
+
+    def _read(self, key):
+        w, kind = self.widgets[key]
+        if kind in ("lines", "text"):
+            raw = w.get("1.0", "end").strip()
+            return [l.strip(" •-\t") for l in raw.splitlines() if l.strip(" •-\t")] if kind == "lines" else raw
+        raw = w.get().strip()
+        return _split_list(raw) if kind == "list" else raw
+
+    def _write(self, key, value):
+        w, kind = self.widgets[key]
+        if kind in ("lines", "text"):
+            w.delete("1.0", "end")
+            if kind == "lines" and isinstance(value, list):
+                value = "\n".join(str(v) for v in value)
+            w.insert("1.0", str(value or ""))
+            w.edit_reset()
+        else:
+            if kind == "list" and isinstance(value, list):
+                value = ", ".join(str(v) for v in value)
+            w.delete(0, "end")
+            w.insert(0, "" if value is None else str(value))
+
+    def _enable(self, on: bool) -> None:
+        for w, kind in self.widgets.values():
+            w.configure(state="normal" if on else "disabled")
+
+    def _label(self, item: dict) -> str:
+        parts = [str(item.get(k) or "").strip() for k in self.label_keys]
+        return "  ·  ".join(p for p in parts if p) or self.new_label
+
+    def _commit(self) -> None:
+        if self.cur is None or self.cur >= len(self.items):
+            return
+        item = self.items[self.cur]
+        for key in self.widgets:
+            val = self._read(key)
+            if val in ("", []) and key not in item:
+                continue                    # don't add empty keys the entry never had
+            item[key] = val
+        self.lb.delete(self.cur)
+        self.lb.insert(self.cur, self._label(item))
+
+    def _show(self, i: int | None) -> None:
+        self.cur = i
+        self.lb.selection_clear(0, "end")
+        if i is None:
+            for key in self.widgets:
+                self._write(key, "")
+            self._enable(False)
+            return
+        self._enable(True)
+        self.lb.selection_set(i)
+        self.lb.see(i)
+        for key in self.widgets:
+            self._write(key, self.items[i].get(key, ""))
+
+    def _select(self) -> None:
+        sel = self.lb.curselection()
+        if not sel or sel[0] == self.cur:
+            return
+        self._commit()
+        self._show(sel[0])
+
+    # ---- list actions ----
+
+    def set_items(self, items) -> None:
+        self.items = [copy.deepcopy(i) if isinstance(i, dict) else {} for i in items or []]
+        self.cur = None
+        self.lb.delete(0, "end")
+        for it in self.items:
+            self.lb.insert("end", self._label(it))
+        self._show(0 if self.items else None)
+
+    def get_items(self) -> list[dict]:
+        self._commit()
+        return copy.deepcopy(self.items)
+
+    def add(self) -> None:
+        self._commit()
+        self.items.append({})
+        self.lb.insert("end", self.new_label)
+        self._show(len(self.items) - 1)
+        first = next(iter(self.widgets.values()))[0]
+        first.focus_set()
+
+    def remove(self) -> None:
+        if self.cur is None:
+            return
+        if not messagebox.askyesno("Remove entry", f"Remove “{self._label(self.items[self.cur])}”?\n\n"
+                                   "Nothing is saved until you press Save profile."):
+            return
+        i = self.cur
+        del self.items[i]
+        self.lb.delete(i)
+        self.cur = None
+        self._show(min(i, len(self.items) - 1) if self.items else None)
+
+    def move(self, step: int) -> None:
+        if self.cur is None:
+            return
+        self._commit()
+        i, j = self.cur, self.cur + step
+        if not 0 <= j < len(self.items):
+            return
+        self.items[i], self.items[j] = self.items[j], self.items[i]
+        for k in (i, j):
+            self.lb.delete(k)
+            self.lb.insert(k, self._label(self.items[k]))
+        self._show(j)
+
 
 class App(tk.Tk):
     def __init__(self) -> None:
@@ -347,8 +532,8 @@ class App(tk.Tk):
     # ---------------- layout ----------------
 
     NAV = (("jobs", "Jobs"), ("find", "Find jobs"), ("apps", "Applications"),
-           ("screen", "Screen documents"), ("skills", "Skills"), ("companies", "New companies"),
-           ("settings", "Settings"))
+           ("screen", "Screen documents"), ("skills", "Skills"), ("profile", "Profile"),
+           ("companies", "New companies"), ("settings", "Settings"))
 
     def _build_layout(self) -> None:
         self._page = ""
@@ -374,6 +559,7 @@ class App(tk.Tk):
         self._tab_radar(self.pages["companies"])
         self._page_screen(self.pages["screen"])
         self._page_skills(self.pages["skills"])
+        self._page_profile(self.pages["profile"])
         self.show_page("jobs")
         self._sweep_refresh_status()
 
@@ -436,6 +622,8 @@ class App(tk.Tk):
             self.refresh_tracker()
         if key == "skills" and not getattr(self, "_skills_loaded", False):
             self.refresh_skills()
+        if key == "profile":
+            self._pf_reload_if_changed()
 
     def _header(self, parent, title: str, subtitle: str = "") -> ttk.Frame:
         """Page title on the left; returns the right-hand slot for page actions."""
@@ -2352,6 +2540,347 @@ class App(tk.Tk):
                 self._ui(lambda: self.sk_status.set(err))
         threading.Thread(target=work, daemon=True, name="skill-bank").start()
 
+    # ---------------- page: profile ----------------
+
+    # Editable list sections of profile.json: (key, title, fields, list label keys).
+    # Field kinds: "str" one line, "list" comma separated, "lines" one per line,
+    # "status" a degree's status (fit_score weighs "discontinued" coursework less).
+    PROFILE_LISTS = (
+        ("education", "Education", (
+            ("degree", "Degree", "str"), ("institution", "Institution", "str"),
+            ("location", "Location", "str"), ("start", "Start", "str"), ("end", "End", "str"),
+            ("status", "Status", "status"), ("coursework", "Coursework", "list"),
+            ("research_interests", "Research interests", "list"), ("thesis", "Thesis", "str")),
+         ("degree", "institution")),
+        ("experience", "Experience", (
+            ("title", "Job title", "str"), ("employer", "Employer", "str"),
+            ("location", "Location", "str"), ("start", "Start", "str"), ("end", "End", "str"),
+            ("bullets", "Bullets", "lines"), ("tools", "Tools", "list")),
+         ("title", "employer")),
+        ("projects", "Projects", (
+            ("name", "Name", "str"), ("context", "Context", "str"), ("year", "Year", "str"),
+            ("bullets", "Bullets", "lines")),
+         ("name", "year")),
+        ("skills", "Skills", (("group", "Group", "str"), ("items", "Skills", "list")), ("group",)),
+        ("languages", "Languages", (("language", "Language", "str"),
+                                    ("level", "Level (e.g. B1, Fluent, Native)", "str")),
+         ("language", "level")),
+    )
+    PERSONAL_FIELDS = (("name", "Name"), ("title", "Headline"), ("email", "Email"), ("phone", "Phone"),
+                       ("phone_dotted", "Phone (dotted)"), ("location", "Location"),
+                       ("linkedin", "LinkedIn"), ("date_of_birth", "Date of birth"),
+                       ("nationality", "Nationality"), ("work_authorisation", "Work authorisation"))
+
+    def _page_profile(self, page) -> None:
+        slot = self._header(page, "Profile",
+                            "edit profile.json; new degrees and skills go into the word bank")
+        ttk.Button(slot, text="Save profile", style="Run.TButton",
+                   command=self._pf_save).pack(side="right")
+        ttk.Button(slot, text="Reload", command=lambda: self._pf_load(ask=True)).pack(side="right", padx=6)
+        top = ttk.Frame(page)
+        top.pack(fill="x")
+        self.pf_path_var = tk.StringVar(value="")
+        ttk.Label(top, textvariable=self.pf_path_var, style="Muted.TLabel").pack(side="left")
+        self.pf_status = tk.StringVar(value="")
+        ttk.Label(page, textvariable=self.pf_status, foreground=self.GOOD, wraplength=1000,
+                  justify="left").pack(fill="x", pady=(4, 0))
+
+        body = ttk.Frame(page)
+        body.pack(fill="both", expand=True, pady=(10, 0))
+        menu = tk.Listbox(body, width=18, exportselection=False, activestyle="none", relief="flat",
+                          highlightthickness=1, font=("Segoe UI", 11))
+        menu.pack(side="left", fill="y")
+        self.pf_menu = menu
+        stack = ttk.Frame(body)
+        stack.pack(side="left", fill="both", expand=True, padx=(16, 0))
+        self.pf_frames: dict[str, ttk.Frame] = {}
+        self.pf_order: list[str] = []
+
+        def section(key, title):
+            f = ttk.Frame(stack)
+            self.pf_frames[key] = f
+            self.pf_order.append(key)
+            menu.insert("end", f"  {title}")
+            return f
+
+        f = section("personal", "Personal")
+        f.columnconfigure(1, weight=1)
+        self.pf_personal: dict[str, ttk.Entry] = {}
+        for r, (key, label) in enumerate(self.PERSONAL_FIELDS):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=4, padx=(0, 10))
+            e = ttk.Entry(f)
+            e.grid(row=r, column=1, sticky="ew", pady=4)
+            self.pf_personal[key] = e
+
+        f = section("summary", "Summary")
+        ttk.Label(f, text="Profile summary (the CV's opening paragraph)", style="Muted.TLabel").pack(anchor="w")
+        self.pf_summary = tk.Text(f, height=8, wrap="word", relief="flat", undo=True,
+                                  highlightthickness=1, font=("Segoe UI", 10))
+        self.pf_summary.pack(fill="both", expand=True, pady=(4, 0))
+
+        self.pf_lists: dict[str, RecordList] = {}
+        for key, title, fields, label_keys in self.PROFILE_LISTS:
+            f = section(key, title)
+            rl = RecordList(f, fields, label_keys)
+            rl.pack(fill="both", expand=True)
+            self.pf_lists[key] = rl
+
+        self.pf_lines: dict[str, tk.Text] = {}
+        for key, title in (("certifications", "Certifications"), ("publications", "Publications")):
+            f = section(key, title)
+            ttk.Label(f, text="One per line.", style="Muted.TLabel").pack(anchor="w")
+            t = tk.Text(f, height=10, wrap="word", relief="flat", undo=True, highlightthickness=1,
+                        font=("Segoe UI", 10))
+            t.pack(fill="both", expand=True, pady=(4, 0))
+            self.pf_lines[key] = t
+
+        f = section("words", "Word bank")
+        bar = ttk.Frame(f)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Words from your profile and the other names job ads use for them. "
+                            "Green = added by the last save.", style="Muted.TLabel").pack(side="left")
+        ttk.Button(bar, text="Write word bank", command=self.write_skill_bank).pack(side="right")
+        ttk.Button(bar, text="Look up model synonyms",
+                   command=self._pf_model_synonyms).pack(side="right", padx=6)
+        heads = (("word", "Word", 200), ("type", "Type", 120), ("syn", "Synonyms", 520), ("added", "Added", 90))
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True, pady=(8, 0))
+        self.pf_words = ttk.Treeview(box, columns=[h[0] for h in heads], show="headings")
+        for name, label, width in heads:
+            self.pf_words.heading(name, text=label)
+            self.pf_words.column(name, width=width, anchor="w", stretch=name == "syn")
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.pf_words.yview)
+        self.pf_words.configure(yscrollcommand=sb.set)
+        self.pf_words.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.pf_words.tag_configure("new", foreground=self.GOOD)
+        self.pf_words.tag_configure("pending", foreground=self.MUTED)
+
+        menu.bind("<<ListboxSelect>>", lambda _e: self._pf_show_section())
+        self._pf_section = ""
+        self._pf_new_words: set[str] = set()
+        self._pf_syn_running = False
+        self._pf_loaded: dict = {}
+        self._pf_baseline: dict = {}
+        self._pf_mtime = 0.0
+        menu.selection_set(0)
+        self._pf_show_section()
+        self._pf_load()
+        # first start: fill the word bank from the profile as it is, so the first save
+        # reports only what that save adds
+        if self._pf_loaded and not (profile_words.load().get("terms")):
+            try:
+                profile_words.apply_profile(self._pf_loaded)
+            except Exception as exc:
+                print(f"[profile] word bank start failed: {exc}", file=sys.stderr)
+
+    def _pf_show_section(self, key: str | None = None) -> None:
+        if key is None:
+            sel = self.pf_menu.curselection()
+            key = self.pf_order[sel[0]] if sel else "personal"
+        else:
+            self.pf_menu.selection_clear(0, "end")
+            self.pf_menu.selection_set(self.pf_order.index(key))
+        if self._pf_section:
+            self.pf_frames[self._pf_section].pack_forget()
+        self._pf_section = key
+        self.pf_frames[key].pack(fill="both", expand=True)
+        if key == "words":
+            self._pf_show_words()
+
+    def _pf_file(self) -> Path:
+        return Path(self.ats_profile_path.get().strip() or default_profile_path())
+
+    def _pf_load(self, ask: bool = False) -> None:
+        """Fill the editor from profile.json."""
+        if ask and self._pf_dirty() and not messagebox.askyesno(
+                "Reload profile", "Discard the changes you have not saved?"):
+            return
+        path = self._pf_file()
+        try:
+            prof = json.loads(path.read_text(encoding="utf-8"))
+            self._pf_mtime = path.stat().st_mtime
+        except (OSError, ValueError) as exc:
+            self.pf_path_var.set(f"Cannot read {path}: {exc}")
+            prof = {}
+        self._pf_loaded = prof
+        note = "  (the copy inside the .exe; saving writes your own copy to the data folder)" \
+            if is_bundled_copy(path) else ""
+        self.pf_path_var.set(f"File: {path}{note}")
+        personal = prof.get("personal") or {}
+        for key, e in self.pf_personal.items():
+            e.delete(0, "end")
+            e.insert(0, str(personal.get(key) or ""))
+        self.pf_summary.delete("1.0", "end")
+        self.pf_summary.insert("1.0", str(prof.get("profile_summary") or ""))
+        self.pf_summary.edit_reset()
+        for key, rl in self.pf_lists.items():
+            if key == "skills":
+                rl.set_items([{"group": g, "items": list(v or [])}
+                              for g, v in (prof.get("skills") or {}).items()])
+            else:
+                rl.set_items(prof.get(key) or [])
+        for key, t in self.pf_lines.items():
+            t.delete("1.0", "end")
+            t.insert("1.0", "\n".join(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
+                                      for x in prof.get(key) or []))
+            t.edit_reset()
+        # what "no edits" looks like once the form has tidied the file's values
+        self._pf_baseline = self._pf_collect() if prof else {}
+
+    def _pf_reload_if_changed(self) -> None:
+        """Opening the page after profile.json was edited elsewhere shows the new file,
+        unless there are unsaved edits here."""
+        try:
+            mtime = self._pf_file().stat().st_mtime
+        except OSError:
+            return
+        if mtime != self._pf_mtime and not self._pf_dirty():
+            self._pf_load()
+
+    def _pf_collect(self) -> dict:
+        """The edited profile: the loaded one with the edited sections replaced, so any
+        key the editor doesn't show (_comment, extra fields) is kept."""
+        prof = copy.deepcopy(self._pf_loaded) or {}
+        personal = dict(prof.get("personal") or {})
+        for key, e in self.pf_personal.items():
+            val = e.get().strip()
+            if val or key in personal:
+                personal[key] = val
+        prof["personal"] = personal
+        prof["profile_summary"] = self.pf_summary.get("1.0", "end").strip()
+        for key, rl in self.pf_lists.items():
+            items = rl.get_items()
+            if key == "skills":
+                skills = {}
+                for it in items:
+                    group = str(it.get("group") or "").strip() or "Other"
+                    skills.setdefault(group, []).extend(it.get("items") or [])
+                prof["skills"] = skills
+            else:
+                prof[key] = [it for it in items if any(v not in ("", [], None) for v in it.values())]
+        for key, t in self.pf_lines.items():
+            out = []
+            for line in t.get("1.0", "end").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("{"):
+                    try:
+                        out.append(json.loads(line))
+                        continue
+                    except ValueError:
+                        pass
+                out.append(line)
+            prof[key] = out
+        return prof
+
+    def _pf_dirty(self) -> bool:
+        try:
+            return bool(self._pf_loaded) and self._pf_collect() != self._pf_baseline
+        except Exception:
+            return False
+
+    def _pf_save(self) -> None:
+        prof = self._pf_collect()
+        if not str((prof.get("personal") or {}).get("name") or "").strip():
+            messagebox.showerror("Profile", "The name is empty.")
+            self._pf_show_section("personal")
+            return
+        bad = [ed.get("degree") or "(no degree)" for ed in prof.get("education") or []
+               if not str(ed.get("degree") or "").strip() or not str(ed.get("institution") or "").strip()]
+        if bad:
+            messagebox.showerror("Profile", "Every education entry needs a degree and an institution.")
+            self._pf_show_section("education")
+            return
+        path = self._pf_file()
+        if is_bundled_copy(path):
+            path = data_dir() / "profile.json"
+        try:
+            backups = data_dir() / "profile_backups"
+            if path.exists():
+                backups.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, backups / f"profile-{datetime.now():%Y%m%d-%H%M%S}.json")
+                for old in sorted(backups.glob("profile-*.json"))[:-30]:   # keep the last 30
+                    old.unlink(missing_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(prof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            messagebox.showerror("Profile", f"Could not save {path}:\n{exc}")
+            return
+        self._pf_loaded = self._pf_baseline = prof
+        self._pf_mtime = self._profile_mtime = path.stat().st_mtime   # the watcher skips this save
+        self.pf_path_var.set(f"File: {path}")
+        self.log(f"[profile] Saved {path} (previous version in profile_backups)")
+        if self.ats_profile_path.get().strip() != str(path):
+            self.ats_profile_path.set(str(path))
+        self._use_profile(str(path))          # fit scorer + related search keywords
+        self._profile_changed(prof, announce=True)
+
+        def rescore_jobs():
+            if self.scorer is not None:
+                n = rescore(self.store, self.scorer)
+                self._ui(lambda: (self.log(f"[profile] Re-scored {n} jobs against the new profile"),
+                                  self.load_saved()))
+        threading.Thread(target=rescore_jobs, daemon=True, name="rescore").start()
+
+    def _profile_changed(self, prof: dict, announce: bool = False) -> None:
+        """Check the profile against the word bank: new degrees, education, skills ...
+        are added with built-in synonyms now, model synonyms in the background."""
+        try:
+            report = profile_words.apply_profile(prof)
+        except Exception as exc:
+            self.log(f"[profile] Word bank update failed: {exc}")
+            return
+        msg = profile_words.describe(report)
+        self.log(f"[profile] {msg}")
+        self._pf_new_words = set() if report["first_run"] else {w for w, _k, _s in report["new"]}
+        if announce:
+            self.pf_status.set(f"Saved. {msg}")
+            if self._pf_new_words or report["removed"]:
+                self._pf_show_section("words")
+        if self._pf_section == "words":
+            self._pf_show_words()
+        if report["new"] or report["removed"]:
+            self._skills_loaded = False       # the Skills page rebuilds with the new words
+        if profile_words.pending_model_words():
+            self._pf_model_synonyms(quiet=True)
+
+    def _pf_model_synonyms(self, quiet: bool = False) -> None:
+        if self._pf_syn_running:
+            return
+        if not profile_words.pending_model_words():
+            if not quiet:
+                self.pf_status.set("Every word already has model synonyms.")
+            return
+        self._pf_syn_running = True
+        base_url = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
+        judge = self.ats_model.get().strip() or DEFAULT_LOCAL_MODELS
+        log = lambda m: self._ui(lambda m=m: self.log(m))
+
+        def work():
+            try:
+                profile_words.add_model_synonyms(base_url, judge, log)
+            finally:
+                def done():
+                    self._pf_syn_running = False
+                    if self._pf_section == "words":
+                        self._pf_show_words()
+                self._ui(done)
+        threading.Thread(target=work, daemon=True, name="profile-synonyms").start()
+
+    def _pf_show_words(self) -> None:
+        tree = self.pf_words
+        tree.delete(*tree.get_children())
+        for r in profile_words.rows():
+            syns = r["builtin"] + [s for s in r["model"] if s not in r["builtin"]]
+            text = ", ".join(syns) or "-"
+            if not r["model_done"]:
+                text += "   (model synonyms pending)"
+            tag = "new" if r["word"] in self._pf_new_words else ("pending" if not r["model_done"] else "")
+            tree.insert("", "end", tags=(tag,), values=(r["word"], r["type"], text, r["added"]))
+
     # ---------------- page: screen documents ----------------
 
     def _page_screen(self, page) -> None:
@@ -3037,6 +3566,13 @@ class App(tk.Tk):
         if mtime and mtime != self._profile_mtime:
             self._profile_mtime = mtime
             self._related_skills()
+            # new degrees / skills edited into the file by hand go into the word bank too
+            try:
+                self._profile_changed(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                self.log(f"[profile] Cannot read {path}: {exc}")
+            if self._page == "profile":
+                self._pf_reload_if_changed()
         self.after(120_000, self._watch_profile)
 
     def _ats_load_jd(self) -> None:

@@ -44,6 +44,7 @@ a = Analysis(
         'system_checks',
         'doc_screen',
         'skill_bank',
+        'profile_words',
         'pypdf',
         'xml.etree.ElementTree',
         'email.utils',
@@ -75,6 +76,10 @@ a = Analysis(
         'matplotlib', 'scipy', 'PIL',
         'PyQt5', 'PyQt6', 'PySide2', 'PySide6',
         'notebook', 'IPython', 'pytest', 'setuptools',
+        # pandas' DataFrame.style (HTML table styling) needs jinja2, which isn't
+        # installed; PyInstaller's pandas hook asks for it anyway and warns
+        # 'Hidden import "jinja2" not found'. Nothing here or in jobspy uses .style.
+        'pandas.io.formats.style', 'pandas.io.formats.style_render', 'jinja2',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

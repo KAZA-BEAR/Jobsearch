@@ -46,7 +46,8 @@ for /f "tokens=2" %%v in ('python --version 2^>^&1') do set "PYVER=%%v"
 echo  [1/7] Python !PYVER!
 
 REM ---- 2. Close a running copy (it locks dist\JobsearchAssistant.exe) ---------
-tasklist /FI "IMAGENAME eq JobsearchAssistant.exe" 2>nul | find /i "JobsearchAssistant.exe" >nul
+REM find.exe by full path: run from Git Bash, a bare "find" is the Unix one.
+tasklist /FI "IMAGENAME eq JobsearchAssistant.exe" 2>nul | "%SystemRoot%\System32\find.exe" /i "JobsearchAssistant.exe" >nul
 if not errorlevel 1 (
     echo  [X] JobsearchAssistant.exe is running. Close it and run the build again.
     goto :fail
@@ -106,7 +107,7 @@ echo  [5/7] Import check ...
 REM Imports every module the .exe bundles, so a missing dependency or a
 REM broken import fails here in seconds instead of inside the built .exe.
 set "JOBSEARCH_DATA_DIR=%TEMP%\JobsearchAssistant-buildcheck"
-"%PY%" -c "import job_gui, daily_sweep, fit_score, linkedin_jobs, eu_student_jobs, robotics_track, us_asia_jobs, jobspy_provider, employer_feeds, company_radar, system_checks, ats_pipeline, ats_checks, ats_plan, ats_latex, ats_prompts; from fit_score import load_default_scorer; assert load_default_scorer() is not None, 'profile.json missing or invalid'; print('       all modules import, profile.json OK')" || goto :fail
+"%PY%" -c "import job_gui, daily_sweep, fit_score, linkedin_jobs, eu_student_jobs, robotics_track, us_asia_jobs, jobspy_provider, employer_feeds, company_radar, system_checks, ats_pipeline, ats_checks, ats_plan, ats_latex, ats_prompts, profile_words; from fit_score import load_default_scorer; assert load_default_scorer() is not None, 'profile.json missing or invalid'; print('       all modules import, profile.json OK')" || goto :fail
 set "JOBSEARCH_DATA_DIR="
 
 REM ---- 6. Build ----------------------------------------------------------

@@ -152,6 +152,38 @@ def names_deadline(text: str) -> bool:
     return False
 
 
+# A posting dated more than MAX_POST_AGE_DAYS ago is not entered, unless it was
+# reposted or is a Masters / postgraduate / PhD / trainee position (those stay open
+# for months). The exemption reads the title and employment type only: almost every
+# engineering ad asks for "a Master's degree" in its description.
+MAX_POST_AGE_DAYS = 14
+_LONG_OPEN_ROLE = re.compile(
+    r"(?<!scrum )(?<!web)\bmaster(?:s|'s|’s|arbeit|and(?:in)?|student\w*)?\b(?![ -]data)|"
+    r"\bpost-?\s?grad\w*|\bph\.?\s?d\b|\bdoctora[lt]\w*|\bdoktorand\w*|\bpromotionsstelle\b|"
+    r"\btrainee\w*", re.I)
+_REPOSTED = re.compile(
+    r"\bre-?posted\b|\bre-?advertis\w*|\bre-?listed\b|\bneuausschreibung\b|"
+    r"\bwiederausschreibung\b|\b(?:erneut|wieder)\s+ausgeschrieben\b", re.I)
+
+
+def too_old_to_enter(job: "Job") -> bool:
+    """The posting is dated more than MAX_POST_AGE_DAYS ago and is neither a repost
+    nor a Masters / postgraduate / PhD / trainee role. An undated posting is kept,
+    since its age can't be judged."""
+    dt = parse_posted(job.posted_at)
+    if dt is None:
+        return False
+    if len(str(job.posted_at).strip()) == 10:      # date only: count it as end of day
+        dt += timedelta(hours=23, minutes=59)
+    if datetime.now(timezone.utc) - dt <= timedelta(days=MAX_POST_AGE_DAYS):
+        return False
+    if _LONG_OPEN_ROLE.search(f"{job.title or ''}\n{job.employment_type or ''}"):
+        return False
+    if _REPOSTED.search(f"{job.title or ''}\n{job.description or ''}"):
+        return False
+    return True
+
+
 class Store:
     """SQLite-backed job store.
 
@@ -169,6 +201,7 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.lock = threading.Lock()
         self.scorer = scorer
+        self.skipped_old = 0      # new postings refused by too_old_to_enter
         with self.lock:
             self.conn.executescript(SCHEMA)
             have = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
@@ -185,7 +218,17 @@ class Store:
 
         Returns True if the row was new. first_seen and the tracker fields
         (status, notes, applied_at, follow_up) are never overwritten here.
+
+        A new posting older than MAX_POST_AGE_DAYS is not entered (see
+        too_old_to_enter) and returns False; one already stored is still refreshed.
         """
+        if too_old_to_enter(job):
+            with self.lock:
+                known = self.conn.execute(
+                    "SELECT 1 FROM jobs WHERE job_id = ?", (job.job_id,)).fetchone()
+            if known is None:
+                self.skipped_old += 1
+                return False
         if self.scorer is not None:
             try:
                 job.fit_score = self.scorer(job)

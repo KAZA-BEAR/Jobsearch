@@ -378,8 +378,8 @@ def profile_skills(profile: dict) -> list[tuple[str, str, str]]:
             add(t, "technical", f"Tools: {e.get('title', '')}")
     for ed in profile.get("education") or []:
         degree = ed.get("degree", "")
-        field = re.sub(r"^\s*(?:[MB]\.?\s?(?:Sc|Eng|A)|Master|Bachelor)\w*\.?\s+(?:of\s+|in\s+)?", "",
-                       degree, flags=re.I)
+        from profile_words import _DEGREE      # M.Eng, B.Sc, Ph.D., Dr.-Ing., Diplom, ...
+        field = _DEGREE.sub("", degree, count=1)
         for f in re.split(r"\s*&\s*|\s+and\s+", re.sub(r"\s*\(.*?\)", "", field)):
             add(f, "field of study", f"Degree: {degree}")
         for c in ed.get("coursework") or []:
@@ -423,6 +423,12 @@ def _spellings(skill: str) -> list[str]:
           "additive manufacturing": "additive fertigung", "german": "deutsch", "english": "englisch",
           "autonomous systems": "autonome systeme", "simulation": "simulation"}
     names += [de[n.lower()] for n in list(names) if n.lower() in de]
+    # synonyms the Profile page added when this word first appeared (profile_words.py)
+    try:
+        import profile_words
+        names += [s for s in profile_words.spellings(skill) if len(s) >= 2]
+    except Exception:            # a damaged profile_words.json must not stop the bank
+        pass
     return sorted({n for n in names if n}, key=len, reverse=True)
 
 
@@ -822,6 +828,20 @@ def write(bank: list[dict], used: int, total: int, out_dir: Path,
         lines += [f"## {title}", "", "| Skill | Ads | Share | In your profile |", "|---|---|---|---|"]
         lines += [f"| {r['skill']} | {r['jobs']} | {r['share']}% | {'yes' if r['in_profile'] else '**no**'} |"
                   for r in rows]
+        lines.append("")
+    try:
+        import profile_words
+        words = profile_words.rows()
+    except Exception:
+        words = []
+    if words:
+        lines += ["# Your profile's words and synonyms", "",
+                  "Added from profile.json each time it changes (Profile page). An ad naming any of "
+                  "these names counts as naming the word. Built-in = fixed abbreviation and "
+                  "English/German tables; model = the local judge model.", "",
+                  "| Word | Type | Added | Synonyms (built-in) | Synonyms (model) |", "|---|---|---|---|---|"]
+        lines += [f"| {r['word']} | {r['type']} | {r['added'] or '-'} | {', '.join(r['builtin']) or '-'} | "
+                  f"{', '.join(r['model']) or ('-' if r['model_done'] else 'pending')} |" for r in words]
         lines.append("")
     md_path.write_text("\n".join(lines), encoding="utf-8")
     return csv_path, md_path
