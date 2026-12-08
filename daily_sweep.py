@@ -32,7 +32,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from linkedin_jobs import Job, Store, apply_saved_api_keys, data_dir, weekly_prune
+from linkedin_jobs import (Job, Store, apply_saved_api_keys, cached_description, data_dir,
+                           weekly_prune)
 
 CONFIG_PATH = data_dir() / "sweep_config.json"
 STATE_PATH = data_dir() / "sweep_state.json"
@@ -166,8 +167,7 @@ def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None 
     stop = cancelled or threading.Event()
 
     def cached(job_id: str) -> str | None:
-        r = store.get(job_id)
-        return r["description"] if r is not None and len(r["description"] or "") > 200 else None
+        return cached_description(store, job_id)
 
     def keep(source: str, jobs: list[Job]) -> None:
         c = counts.setdefault(source, {"seen": 0, "new": 0, "errors": 0})

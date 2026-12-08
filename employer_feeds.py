@@ -76,7 +76,7 @@ from urllib.parse import quote
 
 import requests
 
-from linkedin_jobs import Job, RateLimiter, request_with_retry, parse_posted
+from linkedin_jobs import DESC_LIMIT, Job, RateLimiter, request_with_retry, parse_posted
 
 
 # ==========================================================================
@@ -171,7 +171,7 @@ class BAJobsucheProvider:
             d = resp.json()
         except (requests.RequestException, ValueError):
             return
-        job.description = (d.get("stellenangebotsBeschreibung") or job.description)[:4000]
+        job.description = (d.get("stellenangebotsBeschreibung") or job.description)[:DESC_LIMIT]
 
     @staticmethod
     def _to_job(r: dict) -> Job:
@@ -313,7 +313,7 @@ class PersonioFeeds:
                 url=f"{base}/job/{pid}",
                 posted_at=t("createdAt"),
                 employment_type=etype,
-                description=desc[:4000],
+                description=desc[:DESC_LIMIT],
                 source="personio",
             ))
         return out
@@ -465,7 +465,7 @@ class WorkdayBoards:
         except (requests.RequestException, ValueError):
             return
         text = html.unescape(re.sub(r"<[^>]+>", " ", info.get("jobDescription") or ""))
-        job.description = re.sub(r"\s+", " ", text).strip()[:4000]
+        job.description = re.sub(r"\s+", " ", text).strip()[:DESC_LIMIT]
         if info.get("startDate"):
             job.posted_at = info["startDate"]
         if info.get("location"):
@@ -617,7 +617,7 @@ class ResearchFeeds:
                 url=link,
                 posted_at=_iso(item.findtext("pubDate") or ""),
                 employment_type=_kind(title),
-                description=_clean(item.findtext("description") or "")[:4000],
+                description=_clean(item.findtext("description") or "")[:DESC_LIMIT],
                 source=source,
             ))
         return out
@@ -653,7 +653,7 @@ class ResearchFeeds:
                 url=link,
                 posted_at=_iso(item.findtext("pubDate") or ""),
                 employment_type=_kind(title),
-                description=desc[:4000],
+                description=desc[:DESC_LIMIT],
                 source="mpg",
             ))
         return out

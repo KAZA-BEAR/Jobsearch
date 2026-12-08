@@ -60,13 +60,28 @@ def _clean(description: str) -> str:
     return text.replace("\xa0", " ")
 
 
+# Inside a requirement section, only a heading that starts something else ends it. Any
+# other heading is a label within the section: Airbus lists "Programmierung: Python",
+# "Tools: Linux, Docker", "Sprachen: ..." under "Was bringst du mit?", and those labels
+# ended the section, so Python, Linux and Docker were never read (2026-12-08).
+_LEAVE_HEADING = re.compile(
+    r"(aufgaben|tasks|responsibilit|what you('ll| will) do|your role|deine rolle|ihre rolle|"
+    r"your mission|deine mission|about (us|the)|über uns|why |warum|interested|interessiert|"
+    r"offer|bieten|benefits|perks|vorteile|apply|bewerb|contact|kontakt|ansprechpartner|"
+    r"location|standort|who we are|wer wir sind|salary|gehalt|vergütung|freuen)", re.I)
+
+
 def requirement_text(description: str) -> str:
     """The ad's requirement sections only; '' when it has none."""
     body = checks.unflatten(checks.jd_excerpt(_clean(description), limit=20_000))
     keep, on = [], False
     for line in body.splitlines():
         if checks._is_heading(line):
-            on = bool(checks._REQ_HEADING.search(line)) and not checks._NOT_REQ_HEADING.search(line)
+            if checks._REQ_HEADING.search(line) and not checks._NOT_REQ_HEADING.search(line):
+                on = True
+            elif not on or checks._NOT_REQ_HEADING.search(line) or _LEAVE_HEADING.search(line) \
+                    or _SECTION_END.search(line):
+                on = False
             continue                        # the heading itself is not a skill
         if on and _SECTION_END.search(line):
             on = False

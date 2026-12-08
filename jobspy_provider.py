@@ -32,7 +32,7 @@ import subprocess
 import sys
 from typing import Iterator
 
-from linkedin_jobs import Job, PROVIDERS, Provider, Store
+from linkedin_jobs import DESC_LIMIT, Job, PROVIDERS, Provider, Store
 
 
 try:
@@ -147,7 +147,7 @@ class JobSpyProvider(Provider):
             salary_min=num("min_amount"),
             salary_max=num("max_amount"),
             salary_currency=s("currency"),
-            description=s("description")[:4000],
+            description=s("description")[:DESC_LIMIT],
             source=f"jobspy:{site}",
         )
 

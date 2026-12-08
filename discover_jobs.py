@@ -56,7 +56,7 @@ import requests
 
 from company_radar import Company
 from eu_student_jobs import APPRENTICESHIP, EU_FIELD_MARKERS, EU_FIELD_STRONG
-from linkedin_jobs import Job, Store, data_dir
+from linkedin_jobs import DESC_LIMIT, Job, Store, data_dir
 from employer_feeds import PersonioCompany, PersonioFeeds
 
 SOURCES = {
@@ -478,7 +478,7 @@ class Discovery:
                 job_id=f"gh-{slug}-{x['id']}", title=x.get("title", ""), company=name,
                 location=(x.get("location") or {}).get("name", ""), url=x.get("absolute_url", ""),
                 posted_at=x.get("first_published") or x.get("updated_at", ""),
-                description=_text(html.unescape(x.get("content", "")))[:4000],
+                description=_text(html.unescape(x.get("content", "")))[:DESC_LIMIT],
                 source="discover-greenhouse") for x in rows]
         if ats == "ashby":
             r = get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}")
@@ -495,7 +495,7 @@ class Discovery:
                     location=", ".join(l for l in locs if l), url=x.get("jobUrl", ""),
                     posted_at=x.get("publishedAt", ""), employment_type=x.get("employmentType", ""),
                     remote=bool(x.get("isRemote")),
-                    description=(x.get("descriptionPlain") or "")[:4000], source="discover-ashby"))
+                    description=(x.get("descriptionPlain") or "")[:DESC_LIMIT], source="discover-ashby"))
             return name, out
         if ats == "recruitee":
             r = get(f"https://{slug}.recruitee.com/api/offers/")
@@ -510,7 +510,7 @@ class Discovery:
                 or x.get("location", ""),
                 url=x.get("careers_url", ""), posted_at=x.get("published_at", ""),
                 employment_type=x.get("employment_type_code", ""), remote=bool(x.get("remote")),
-                description=_text(x.get("description", ""))[:4000],
+                description=_text(x.get("description", ""))[:DESC_LIMIT],
                 source="discover-recruitee") for x in rows]
         if ats == "workable":
             r = get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}", params={"details": "true"})
@@ -524,7 +524,7 @@ class Discovery:
                 location=", ".join(v for v in (x.get("city"), x.get("state"), x.get("country")) if v),
                 url=x.get("url", ""), posted_at=x.get("published_on", ""),
                 employment_type=x.get("employment_type", ""), remote=bool(x.get("telecommuting")),
-                description=_text(x.get("description", ""))[:4000],
+                description=_text(x.get("description", ""))[:DESC_LIMIT],
                 source="discover-workable") for x in data.get("jobs", [])]
         if ats == "lever":
             r = get(f"https://api.lever.co/v0/postings/{slug}", params={"mode": "json"})
@@ -537,7 +537,7 @@ class Discovery:
                 if x.get("createdAt") else "",
                 employment_type=(x.get("categories") or {}).get("commitment", ""),
                 remote=(x.get("workplaceType") == "remote"),
-                description=(x.get("descriptionPlain") or "")[:4000],
+                description=(x.get("descriptionPlain") or "")[:DESC_LIMIT],
                 source="discover-lever") for x in r.json()]
         if ats == "smartrecruiters":
             r = get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings", params={"limit": 100})
@@ -718,7 +718,7 @@ class Discovery:
                     url=link, posted_at=str(d.get("datePosted", "")),
                     employment_type=str(d.get("employmentType", "")),
                     remote=d.get("jobLocationType") == "TELECOMMUTE",
-                    description=_text(str(d.get("description", "")))[:4000],
+                    description=_text(str(d.get("description", "")))[:DESC_LIMIT],
                     source="discover-site"))
         return out
 
@@ -950,7 +950,7 @@ class Discovery:
             job = Job(job_id=f"hn-{c['id']}", title=role[:120], company=company,
                       location=loc or parts[1][:80], url=f"https://news.ycombinator.com/item?id={c['id']}",
                       posted_at=c.get("created_at", ""), remote=bool(_REMOTE.search(head)),
-                      description=text[:4000], source="discover-hn")
+                      description=text[:DESC_LIMIT], source="discover-hn")
             if self.entry_only and SENIOR.search(job.title):
                 continue
             if self.words and not any(w in text.lower() for w in self.words):

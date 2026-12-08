@@ -152,6 +152,35 @@ def names_deadline(text: str) -> bool:
     return False
 
 
+# How much of an ad's text is stored. It was 4000 until 2026-12-08, which cut off 210 of
+# 440 stored ads, most often in or before the requirement section the fit score and the
+# Skills page read. A description of exactly OLD_DESC_LIMIT characters is such a cut.
+DESC_LIMIT = 20_000
+OLD_DESC_LIMIT = 4000
+
+
+_JD_HEADER = re.compile(r"\A(?:(?:Position|Company|Location|Type|Apply):[^\n]*\n)+\s*")
+
+
+def is_cut_description(text: str | None) -> bool:
+    """Stored before the limit was raised and cut off at 4000 characters. Also true for
+    the CV tailor's text, which puts a Position/Company/... header above the stored
+    description and strips its outer whitespace."""
+    text = text or ""
+    if len(text) == OLD_DESC_LIMIT:
+        return True
+    m = _JD_HEADER.match(text)
+    return bool(m) and OLD_DESC_LIMIT - 10 <= len(text[m.end():]) <= OLD_DESC_LIMIT
+
+
+def cached_description(store: "Store", job_id: str) -> str | None:
+    """The stored description, so a provider can skip fetching the ad page again; None
+    when there is none worth keeping or it was cut off by the old limit."""
+    r = store.get(job_id)
+    d = r["description"] if r is not None else ""
+    return d if len(d or "") > 200 and not is_cut_description(d) else None
+
+
 # A posting dated more than MAX_POST_AGE_DAYS ago is not entered, unless it was
 # reposted or is a Masters / postgraduate / PhD / trainee position (those stay open
 # for months). The exemption reads the title and employment type only: almost every

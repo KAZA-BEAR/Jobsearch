@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 import requests
 
-from linkedin_jobs import Job, PROVIDERS, RateLimiter, Store, request_with_retry
+from linkedin_jobs import DESC_LIMIT, Job, PROVIDERS, RateLimiter, Store, request_with_retry
 from eu_student_jobs import MARKETS, SENIOR_MARKERS, EuresProvider, matches_field
 
 # --------------------------------------------------------------------------
@@ -407,7 +407,7 @@ class ATSBoards:
             url=url or "",
             posted_at=str(posted or ""),
             employment_type="graduate",
-            description=re.sub(r"<[^>]+>", " ", str(desc))[:4000],
+            description=re.sub(r"<[^>]+>", " ", str(desc))[:DESC_LIMIT],
             source=f"ats:{board.ats}",
         )
 

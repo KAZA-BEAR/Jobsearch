@@ -7,12 +7,14 @@ Applications tab is where a single job gets the deep, model-checked fit analysis
 
 The score adds up five signals:
 
-  skills    (0-45)  profile skills/tools/coursework found in the posting,
+  skills    (0-45)  profile skills/tools/coursework found in the title and the
+                    ad's requirement section (the whole ad when it has none),
                     with English/German aliases (ROS2 ~ ROS, Regelungstechnik
                     ~ control systems, Bildverarbeitung ~ computer vision...)
   domain    (0-20)  robotics / mechatronics / embedded words in the TITLE
   level     (-30..20) student / entry-level markers vs senior titles and
-                    "5+ years" demands
+                    "5+ years" demands; the title decides, a degree sentence
+                    ("Master's or PhD in ...") never makes a job student-level
   language  (-20..5) penalises postings that demand fluent German when the
                     profile says German is below B2
   location  (0-10)  near the profile's home city (Bavaria, Straubing area)
@@ -129,6 +131,40 @@ YEARS_DURATION = re.compile(
 )
 
 
+# A sentence about the degree the candidate must hold ("Master's or PhD in robotics",
+# "abgeschlossenes Studium ... Promotion von Vorteil"). A student word there says what
+# you must have studied, not that the job is a student, thesis or PhD position: the
+# title decides that.
+# Whole words only, and not thesis or PhD-position wording: "Die Aufgabenstellung ist
+# für Masterarbeiten geeignet" and "PhD-Forschungspraktikum" describe the job itself.
+EDUCATION_LINE = re.compile(
+    r"(\bdegree|\babschluss|\bstudium\b|\bstudies\b|\bstudied\b|\bmajor\b|\bdiplom(a|ingenieur)?\b|"
+    r"\bbachelor'?s?\b|\bmaster'?s?\b(?![ -]?(thesis|arbeit|student))|"
+    r"\bph\.?\s?d\b(?![ -]?(forschung|praktik|position|stelle|student|candidate|program|intern))|"
+    r"\bdoctoral degree|\buniversity\b|\buniversität\b|\bhochschul|\bqualification|\bqualifikation)",
+    re.IGNORECASE)
+
+
+def student_marker_outside_education(text: str) -> bool:
+    """A student-level word (working student, thesis, PhD position, ...) in a sentence
+    that is not about the candidate's degree."""
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+|•", text):
+        if STUDENT_LEVEL.search(sentence) and not EDUCATION_LINE.search(sentence):
+            return True
+    return False
+
+
+def requirements_of(description: str) -> str:
+    """The ad's requirement section, as the Skills page reads it ('' when none is
+    found). Imported here, not at the top: skill_bank imports ats_checks, which
+    imports this module."""
+    try:
+        from skill_bank import requirement_text
+        return requirement_text(description or "")
+    except Exception:
+        return ""
+
+
 def years_demand(text: str):
     """The first 'N years' that asks for experience; position durations are skipped."""
     for m in YEARS_DEMAND.finditer(text):
@@ -243,12 +279,24 @@ class FitScorer:
     def explain(self, job: Job) -> FitResult:
         title = job.title or ""
         desc = job.description or ""
-        blob = f"{title}\n{desc}"
         reasons: list[str] = []
+        # Skills and experience demands come from the requirement section, the same text
+        # the Skills page reads; the company blurb and benefits no longer add matches.
+        # An ad without a recognisable section is read whole.
+        # A description stored before 2026-12-08 may be cut off at 4000 characters, often
+        # inside the requirement section: read it whole until a sweep refetches it.
+        from linkedin_jobs import is_cut_description
+        req = "" if is_cut_description(desc) else requirements_of(desc)
+        if is_cut_description(desc):
+            reasons.append("ad text cut off, whole ad used")
+        elif not req and desc.strip():
+            reasons.append("no requirements section")
+        body = req or desc
+        skills_text = f"{title}\n{body}"
 
         matched, raw = [], 0.0
         for key, pats, weight in self.terms:
-            if any(p.search(blob) for p in pats):
+            if any(p.search(skills_text) for p in pats):
                 matched.append(key)
                 raw += weight * (1.5 if any(p.search(title) for p in pats) else 1.0)
         # Saturating: ~8 good matches already count as a strong skills fit.
@@ -256,26 +304,34 @@ class FitScorer:
 
         domain = 20.0 if DOMAIN_TITLE.search(title) else (8.0 if DOMAIN_TITLE.search(desc[:1500]) else 0.0)
 
+        # The title decides the level. The description only counts when the title says
+        # nothing either way, and then not in a sentence about the required degree:
+        # "Master's or PhD in robotics" is what the hire must have studied, not a
+        # sign that this is a thesis or PhD position.
         level = 0.0
         student_title = bool(STUDENT_LEVEL.search(title))
+        senior_title = bool(SENIOR_TITLE.search(title)) and not student_title
         if VOCATIONAL.search(title) or (job.employment_type or "").lower() == "ausbildung":
             level -= 25.0
             reasons.append("apprenticeship")
         elif student_title or (job.employment_type or "").lower() in (
                 "werkstudent", "internship", "thesis", "graduate", "phd"):
             level += 20.0
-        elif STUDENT_LEVEL.search(desc[:1500]):
+        elif not senior_title and student_marker_outside_education(desc[:1500]):
             level += 8.0
         # "Werkstudent ... Expert" / "Praktikum Projektleitung" are still student
         # roles, so a senior word only counts when the title isn't student-level.
-        if SENIOR_TITLE.search(title) and not student_title:
+        if senior_title:
             level -= 30.0
             reasons.append("senior title")
-        m = years_demand(desc[:3000])
+        m = years_demand(body[:3000])
         if m:
             level -= 15.0
             reasons.append(f"asks {m.group(0)}")
 
+        # Language demands are read from the whole ad: "fließend Deutsch" also turns up
+        # in the intro or the how-to-apply part.
+        blob = f"{title}\n{desc}"
         language = 0.0
         if self.german_level and self.german_level < 4:
             if GERMAN_REQUIRED.search(blob):

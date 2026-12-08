@@ -33,7 +33,7 @@ from dataclasses import dataclass
 
 import requests
 
-from linkedin_jobs import Job, RateLimiter, Store, request_with_retry
+from linkedin_jobs import DESC_LIMIT, Job, RateLimiter, Store, request_with_retry
 from eu_student_jobs import ADZUNA_EUROPE, keep_adzuna_europe
 from robotics_track import (
     ATSBoards,
@@ -250,7 +250,7 @@ class USAJobsProvider:
             salary_min=smin,
             salary_max=smax,
             salary_currency=remuneration.get("RateIntervalCode", "") and "USD",
-            description=re.sub(r"<[^>]+>", " ", str(summary))[:4000],
+            description=re.sub(r"<[^>]+>", " ", str(summary))[:DESC_LIMIT],
             source="usajobs",
         )
 
@@ -344,7 +344,7 @@ class AdzunaProvider:
             employment_type=r.get("contract_time") or "",
             salary_min=r.get("salary_min"),
             salary_max=r.get("salary_max"),
-            description=re.sub(r"<[^>]+>", " ", r.get("description") or "")[:4000],
+            description=re.sub(r"<[^>]+>", " ", r.get("description") or "")[:DESC_LIMIT],
             source=f"adzuna:{country}",
         )
 
@@ -450,7 +450,7 @@ class MyCareersFutureProvider:
         self.limiter.wait()
         try:
             resp = request_with_retry(self.session, "GET", self.DETAIL_URL.format(uuid_), tries=2)
-            return _html_lines(resp.json().get("description") or "")[:4000]
+            return _html_lines(resp.json().get("description") or "")[:DESC_LIMIT]
         except Exception as exc:  # noqa: BLE001 - the job is kept without it
             if on_log:
                 on_log(f"[mcf] description for {uuid_} failed: {exc}")
@@ -480,7 +480,7 @@ class MyCareersFutureProvider:
             salary_min=salary.get("minimum"),
             salary_max=salary.get("maximum"),
             salary_currency="SGD",
-            description=re.sub(r"<[^>]+>", " ", r.get("description") or "")[:4000],
+            description=re.sub(r"<[^>]+>", " ", r.get("description") or "")[:DESC_LIMIT],
             source="mcf",
         )
 

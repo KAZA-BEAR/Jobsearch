@@ -21,6 +21,7 @@ from urllib.parse import quote
 import requests
 
 from linkedin_jobs import (
+    DESC_LIMIT,
     Job,
     Provider,
     PROVIDERS,
@@ -469,7 +470,7 @@ class EuresProvider(Provider):
             posted_at=posted,
             employment_type=offering or (schedules[0] if schedules else ""),
             remote=False,
-            description=desc[:4000],
+            description=desc[:DESC_LIMIT],
             source="eures",
         )
 

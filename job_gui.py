@@ -30,7 +30,7 @@ from tkinter import ttk, filedialog, messagebox
 from tkinter import font as tkfont
 
 from linkedin_jobs import (Store, Job, STATUSES, age_hours, data_dir, parse_posted,
-                           apply_saved_api_keys, outputs_dir,
+                           apply_saved_api_keys, cached_description, outputs_dir,
                            load_settings, settings_path, weekly_prune)
 from eu_student_jobs import (MARKETS, KINDS, EuresProvider, classify, is_student_suitable,
                              matches_field,
@@ -1006,8 +1006,7 @@ class App(tk.Tk):
         self.start(f"Arbeitsagentur · {query}", task)
 
     def _cached_description(self, job_id: str) -> str | None:
-        r = self.store.get(job_id)
-        return r["description"] if r is not None and len(r["description"] or "") > 200 else None
+        return cached_description(self.store, job_id)
 
     # ---------------- tab: Personio ----------------
 
