@@ -20,9 +20,11 @@ on a stock Python install on Windows or Linux.
 
 import http.client
 import json
+import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -583,9 +585,12 @@ def _job_relevance(job_text: str, role: str, requirements: list):
                                                      for r in requirements]))
     wide = _relevance_stems(job_text or "")
 
-    def score(line: str) -> int:
-        stems = _relevance_stems(line)
-        return 3 * len(stems & core) + len(stems & wide)
+    # Rare words weigh more and the job title / employer of a work line do not count
+    # (see _stem_weights): the writer was offered the VR factory and UAV lines before
+    # the 4-DOF manipulator for a robot-programming role (Fraunhofer IPA, 2026-12-09).
+    def score(line: str) -> float:
+        stems = _relevance_stems(_fact_work(line))
+        return 3 * _weighted(stems & core) + _weighted(stems & wide)
     return score
 
 
@@ -750,6 +755,7 @@ def _code_checks(text: str, profile: dict, fact_lines: list, forbidden=()) -> li
             + checks.merged_claims(text, profile)
             + checks.blended_bullets(text, profile)
             + checks.inflated_claims(text, profile)
+            + checks.verbless_actions(text)
             + checks.count_inflation(text, profile)
             + checks.unfinished_degrees(text, profile)
             + checks.learning_known(text, profile)
@@ -1083,9 +1089,59 @@ def _relevance_stems(text: str) -> set:
     return stems
 
 
+_STEM_WEIGHTS: dict | None = None
+
+
+def _stem_weights() -> dict:
+    """{stem: weight} - how rare each word is across the saved job ads (inverse
+    document frequency, scaled so an average word weighs 1). Common ad words
+    ("develop", "testing", "control", "across") matched as much as "manipulator" or
+    "CAD", and the 4-DOF manipulator lost the letter's last slot to the VR factory
+    project for a robot-programming role (Fraunhofer IPA, 2026-12-09). {} (every
+    word weighs 1) when the jobs database cannot be read."""
+    global _STEM_WEIGHTS
+    if _STEM_WEIGHTS is None:
+        _STEM_WEIGHTS = {}
+        try:
+            from linkedin_jobs import data_dir
+            db = data_dir() / "robotics_jobs.db"
+            if db.exists():
+                con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+                try:
+                    ads = [_relevance_stems(d) for (d,) in con.execute(
+                        "select description from jobs where length(description) > 300")]
+                finally:
+                    con.close()
+                if len(ads) >= 30:
+                    df: dict = {}
+                    for stems in ads:
+                        for s in stems:
+                            df[s] = df.get(s, 0) + 1
+                    idf = {s: math.log((len(ads) + 1) / (n + 1)) for s, n in df.items()}
+                    mean = sum(idf.values()) / len(idf) or 1.0
+                    _STEM_WEIGHTS = {s: v / mean for s, v in idf.items()}
+                    _STEM_WEIGHTS[""] = math.log(len(ads) + 1) / mean    # unseen words
+        except Exception:  # noqa: BLE001 - ranking falls back to plain word counts
+            _STEM_WEIGHTS = {}
+    return _STEM_WEIGHTS
+
+
+def _weighted(stems: set) -> float:
+    w = _stem_weights()
+    return sum(w.get(s, w.get("", 1.0)) for s in stems) if w else float(len(stems))
+
+
+def _fact_work(line: str) -> str:
+    """What a fact line says was done - its bullet and project name, without the job
+    title and employer ("Electrical Engineer" matched every electrical-engineering
+    ad, "Robotics Lab" every robotics one)."""
+    m = _FACT_LINE.match(line)
+    return f"{m.group('bullet')} {m.group('proj') or ''}" if m else line
+
+
 def _cited_check(raw: str, ids: dict, call, profile: dict, fact_lines: list,
                  log, proven=frozenset(), req_stems=frozenset(),
-                 title_stems=frozenset()) -> tuple[str, list]:
+                 title_stems=frozenset(), ad_stems=frozenset()) -> tuple[str, list]:
     """Check each sentence of a cited draft against the facts it cites. A sentence
     that fails is checked once more against its best-matching facts (the writer
     can cite the wrong ID: "I am currently pursuing an M.Eng ..." was cut for citing
@@ -1178,8 +1234,15 @@ def _cited_check(raw: str, ids: dict, call, profile: dict, fact_lines: list,
     # on a Drone Swarm" the ANSYS bullet (one word in common with the requirements,
     # "simulation") beat the UAV project, which the title is about (DLR, 2026-10-11).
     # Stable: ties keep the writer's order.
-    order.sort(key=lambda w: -(3 * (w in proven) + len(_relevance_stems(w) & req_stems)
-                               + 2 * len(_relevance_stems(w) & title_stems)))
+    # Words count by how rare they are in job ads, from the bullet itself (not the
+    # job title or employer), and the whole ad's wording - its duties too - counts
+    # half: "kinematically optimized robot paths" is in the tasks, not the
+    # requirements (Fraunhofer IPA, 2026-12-09).
+    def relevance(w):
+        own = _relevance_stems(_fact_work(w))
+        return (3 * (w in proven) + _weighted(own & req_stems)
+                + 2 * _weighted(own & title_stems) + 0.5 * _weighted(own & ad_stems))
+    order.sort(key=lambda w: -relevance(w))
     chosen = set(order[:MAX_WORK_FACTS])
     out, prev_place, prev_work, said = [], "", "", set()
     for keep in entries:
@@ -1487,7 +1550,10 @@ def factcheck(text: str, facts: str, call, log, profile: dict = None,
                 best, share = line, common / len(work)
         if share < 0.4:
             return "", ""
-        rebuilt = _fact_sentence(best, profile or {})
+        # A bullet that is not past tense ("Coordinating with teams ...") is framed as
+        # "My work as ... included coordinating ...": the broken "I was with teams"
+        # sentence it stood behind was otherwise just deleted (2026-12-09).
+        rebuilt = _fact_sentence(best, profile or {}) or _work_sentence(best)
         if not rebuilt:
             return "", ""
         # Already in the letter: a repair would repeat it.
@@ -2414,7 +2480,10 @@ def _tidy_letter(text: str, profile: dict, role: str = "", ad: str = "",
     for p_no, para in enumerate(re.split(r"\n\s*\n", (text or "").strip())):
         sents = []
         for s in (x for x in re.split(r"(?<=[.!?])\s+", para.strip()) if x):
-            s = _as_role(_keen_not_lack(_strip_inference(s)), profile, prev)
+            # _strip_inference gives None to drop a padded sentence; _as_role crashed
+            # on it (TypeError, Fraunhofer IPA, 2026-12-09)
+            s = _keen_not_lack(_strip_inference(s))
+            s = _as_role(s, profile, prev) if s else s
             if not s or _SUMMARY.match(s):
                 continue
             # "C++ is required for this internship." says nothing about the candidate
@@ -3066,12 +3135,13 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
                          "masterarbeit abschlussarbeit studentische hilfskraft assistant junior "
                          # job-title words that also sit in every profile job's own title
                          "engineer engineering ingenieur stud mittels systems")
+    ad_stems = _relevance_stems(checks.jd_excerpt(job_description, limit=20_000))
 
     def uncite(field: str, raw: str) -> tuple[str, list]:
         if field != "cover_letter":
             return raw, []
         return _cited_check(raw, fact_ids, call, profile, fact_lines, log, proven, req_stems,
-                            title_stems)
+                            title_stems, ad_stems)
 
     company = (meta or {}).get("company", "")
 
@@ -3762,6 +3832,13 @@ def run(job_description: str, region_code: str, profile_path: Path = None,
     `notes` is extra truthful context for the cover letter.
     """
     log = _RunLog(log)
+    # No recipient given: the contact the ad names, recruiting/HR first, instead of
+    # "Dear Hiring Manager" (Fraunhofer IPA named Gianna Nitzsche, 2026-12-09).
+    if not (recruiter or "").strip():
+        recruiter = checks.contact_person(job_description)
+        if recruiter:
+            log(f"Letter addressed to {recruiter} (the contact named in the ad; type a "
+                "name in Recruiter to change it).")
     prepared = prepare(job_description, region_code, profile_path, recruiter, notes, model,
                        api_key, backend, base_url, max_tokens, log, writers)
     if approve is not None:

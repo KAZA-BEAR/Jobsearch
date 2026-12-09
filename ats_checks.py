@@ -258,6 +258,9 @@ _REQ_HEADING = re.compile(
     r"mitbringst|mitbringen|bringst du mit|bringen sie mit|bringen sie sich ein|von vorteil|"
     r"we are looking forward to|"
     r"wünschenswert|"
+    # bare headings found from 2026-12-09: "Who You Are", "Essential", "We're looking
+    # for someone who has:", "Was dich auszeichnet"
+    r"who you are|essential|looking for someone|auszeichnet|"
     r"kenntnisse)", re.I)
 # "If your profile matches the requirements, please upload ..." is about applying.
 # "Not sure if you meet every single requirement?" introduces encouragement and the
@@ -267,13 +270,63 @@ _NOT_REQ_HEADING = re.compile(r"(upload|documents|how to apply|send us|submit|un
                               r"tick every|don't meet|do not meet|nicht alle)", re.I)
 
 
-def _is_heading(line: str) -> bool:
+_BULLET_START = re.compile(r"^\s*(?:[-*•–·]|\d{1,2}[.)])\s")
+
+
+def _is_heading(line: str, next_line: str = "") -> bool:
     s = line.strip()
+    if not s or s.startswith(("-", "*", "•")):
+        return False
     # A question may be longer ("Bringst du eine hohe Einsatzbereitschaft mit und
     # möchtest ... mitgestalten?" ends the BMW requirements); a long line ending in
     # ":" is more often part of a list ("... at least one of the following tools:").
     limit = 150 if s.endswith("?") else 110
-    return 0 < len(s) <= limit and (s.endswith(":") or s.endswith("?")) and not s.startswith(("-", "*", "•"))
+    if len(s) <= limit and (s.endswith(":") or s.endswith("?")):
+        return True
+    # A bare heading with no colon, right before a bulleted list: "What you do with
+    # us" / "What you bring" (Fraunhofer IPA, English) and "Essential Skills" /
+    # "Beneficial Skills" (Agile Robots). Not seen as headings, both ads fell back to
+    # the block guesser, which kept the duties as requirements (2026-12-09).
+    # Only lines that read as a section name: "Onsite", "Hamburg (on-site)" and
+    # "Experience with Human-Machine Interfaces (HMI)" also stand before bullets.
+    return (len(s) <= 60 and len(s.split()) <= 8 and not re.search(r"[.,;!]$", s)
+            and bool(_BARE_HEADING.search(s)) and bool(_BULLET_START.match(next_line)))
+
+
+_BARE_HEADING = re.compile(
+    r"^\W*(what (you|we)|who (you|we)|why |about |your |our |the role|the job|we offer|"
+    r"benefits|perks|responsib|tasks|duties|requirement|qualific|essential|desirable|"
+    r"beneficial|nice.to.have|bonus|must.have|skills|profile|you (bring|have|should)|"
+    r"deine |ihre |dein |ihr |das (bringst|bringen|bieten|erwartet)|was (dich|sie|wir|du)|"
+    r"wir bieten|aufgaben|anforderung|qualifikation|benefits)", re.I)
+
+
+# A requirement that is wanted, not required: on its own line ("Advantage: Experience
+# with ROS/ROS 2", Fraunhofer IPA) or under such a heading ("Beneficial Skills",
+# "Nice to have"). The model marked "Advantage:" lines "required" (2026-12-09).
+_PREFERRED_CUE = re.compile(r"\b(advantage\w*|a plus|beneficial|desirable|ideally|nice.to.have|"
+                            r"preferred|preferably|bonus|an asset|optional|von vorteil|"
+                            r"wünschenswert|idealerweise|wäre schön)\b", re.I)
+_REQUIRED_CUE = re.compile(r"\b(mandatory|must|required|zwingend|erforderlich|voraussetzung)\b",
+                           re.I)
+
+
+def preferred_lines(job_description: str) -> list:
+    """The lines of the ad's requirement sections that ask for something as a plus:
+    the line says so itself, or the heading above it does (and the line does not
+    say "mandatory" / "must")."""
+    out, heading_pref = [], False
+    lines = requirement_sections(job_description).splitlines()
+    for i, line in enumerate(lines):
+        nxt = next((l for l in lines[i + 1:] if l.strip()), "")
+        if _is_heading(line, nxt):
+            heading_pref = bool(_PREFERRED_CUE.search(line))
+            continue
+        if not line.strip() or _REQUIRED_CUE.search(line):
+            continue
+        if heading_pref or _PREFERRED_CUE.search(line):
+            out.append(line)
+    return out
 
 
 def requirement_sections(job_description: str) -> str:
@@ -284,8 +337,10 @@ def requirement_sections(job_description: str) -> str:
     the whole ad when it has no recognisable qualification headings."""
     body = unflatten(jd_excerpt(job_description, limit=20_000))
     keep, on = [], False
-    for line in body.splitlines():
-        if _is_heading(line):
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        nxt = next((l for l in lines[i + 1:] if l.strip()), "")
+        if _is_heading(line, nxt):
             on = bool(_REQ_HEADING.search(line)) and not _NOT_REQ_HEADING.search(line)
         if on:
             keep.append(line)
@@ -1926,6 +1981,72 @@ def count_inflation(text: str, profile: dict) -> list:
                 out.append((sentence.strip(), f'makes "{said}" plural ({", ".join(n + "s" for n in plural)})'))
                 break
     return out
+
+
+# Who the ad names as its contact. Fraunhofer IPA ended with "Anwar Al Assadi /
+# Department of Expertise / 0711 ..." and "Gianna Nitzsche / Recruiting / 0711 ...",
+# and the letter still said "Dear Hiring Manager" (2026-12-09).
+_NAME_PART = r"(?:[A-ZÄÖÜ][a-zäöüßéèáàíóúçñ'’]+(?:-[A-ZÄÖÜ][a-zäöüßéèáàíóúçñ'’]+)?)"
+_PARTICLE = r"(?:von|van|de|der|den|du|da|di|al|el|bin|ibn|ten|zu|Al|El)"
+_TITLE_PART = r"(?:Prof\.|Dr\.(?:-Ing\.)?|Dipl\.-Ing\.|Frau|Herr|Mr\.?|Ms\.?|Mrs\.?)"
+_PERSON = re.compile(rf"^(?:{_TITLE_PART}\s+){{0,3}}{_NAME_PART}(?:\s+(?:{_PARTICLE}\s+)?"
+                     rf"{_NAME_PART}){{1,3}}$")
+_HR_ROLE = re.compile(r"\b(recruit\w*|talent|human resources|HR|people|personal\w*|"
+                      r"personalabteilung|personalreferent\w*|hiring)\b", re.I)
+_CONTACT_CUE = re.compile(r"\b(contact\w*|ansprechpartner\w*|kontakt|questions|fragen|"
+                          r"get in touch|reach out)\b", re.I)
+# a short line that names a company, place or section, not a person
+_NOT_PERSON = re.compile(r"\b(institute?|institut|gmbh|ag|se|inc|ltd|university|universität|"
+                         r"hochschule|department|abteilung|recruiting|team|group|center|centre|"
+                         r"society|gesellschaft|robotics|engineering|research|apply|bewerb\w*|"
+                         r"location|standort|germany|deutschland|munich|münchen|stuttgart|"
+                         r"berlin|hamburg|what|your|our|why|about|bonus|points|skills|benefits|"
+                         r"requirements|tasks|profile|plus|offer|nice|must|have|apply|join|"
+                         r"aufgaben|profil|vorteil|wir|bieten)\b", re.I)
+_PHONE_OR_MAIL = re.compile(r"(?:\+|\b0)\d[\d\s/()-]{6,}\d|\b[\w.+-]+@[\w-]+\.\w+")
+
+
+def contact_person(job_description: str) -> str:
+    """The person the ad names as its contact, recruiting/HR first; "" when it names
+    none. A name counts when it stands on a line of its own next to a role line
+    ("Recruiting", "HR Business Partner") or after a contact cue ("Your contact:",
+    "Ansprechpartnerin"), or follows such a cue on the same line."""
+    lines = [l.strip(" *-•\t") for l in (job_description or "").splitlines()]
+    found = []                      # (rank, order, name) - lower rank is better
+    for i, line in enumerate(lines):
+        # "Your contact: Jane Doe (HR)" / "Ansprechpartnerin: Frau Dr. Maria Muster"
+        m = re.search(r"(?:contact(?:\s+person)?|ansprechpartner(?:in)?|kontakt)\s*:\s*"
+                      r"([^,;()|\n]{4,60})", line, re.I)
+        if m:
+            name = re.split(r"\s+[-–]\s+|\s{2,}", m.group(1).strip())[0].strip(" .")
+            if _PERSON.match(name) and not _NOT_PERSON.search(name):
+                found.append((0 if _HR_ROLE.search(line) else 1, i, name))
+                continue
+        if not _PERSON.match(line) or _NOT_PERSON.search(line):
+            continue
+        after = " ".join(l for l in lines[i + 1:i + 3] if l)
+        before = " ".join(l for l in lines[max(0, i - 2):i] if l)
+        if _HR_ROLE.search(after):
+            found.append((0, i, line))
+        elif _CONTACT_CUE.search(before) or _PHONE_OR_MAIL.search(after):
+            found.append((1, i, line))
+    return min(found)[2] if found else ""
+
+
+# "There, I was with teams across different domains to create a robot platform": the
+# action ("coordinated") was lost and only "was with" is left. Neither the fact-check
+# (it is true) nor the 4B judge asked about grammar caught it (Fraunhofer IPA,
+# 2026-12-09).
+_VERBLESS = re.compile(r"\b(?:I|we)\s+(?:was|were|am|are|have been|had been)\s+"
+                       r"(?:with|among|alongside|amid|together with)\b", re.I)
+
+
+def verbless_actions(text: str) -> list:
+    """(sentence, why) for sentences whose action verb went missing ("I was with
+    teams ... to create ...")."""
+    return [(s, "has no action verb (\"was with ...\") - it does not say what you did")
+            for s in (x.strip() for x in re.split(r"(?<=[.!?])\s+", text or ""))
+            if s and _VERBLESS.search(s)]
 
 
 def inflated_claims(text: str, profile: dict) -> list:

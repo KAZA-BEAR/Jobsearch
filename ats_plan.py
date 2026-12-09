@@ -108,7 +108,7 @@ def extract_requirements(job_description: str, call, log) -> list:
     """[{skill, priority, quote}] from the ad; each quote verified to be in the ad."""
     ad = checks.requirement_sections(job_description)[:3000]
     try:
-        raw = call(requirements_prompt(ad), max_tokens=1200,
+        raw = call(requirements_prompt(ad), max_tokens=1500,
                    schema=REQUIREMENTS_SCHEMA, temperature=0)
         items = json.loads(raw).get("requirements", [])
     except (ValueError, AttributeError) as exc:
@@ -133,6 +133,7 @@ def extract_requirements(job_description: str, call, log) -> list:
             kept.append({"skill": skill, "quote": quote,
                          "priority": "preferred" if it.get("priority") == "preferred" else "required"})
             seen.add(skill.lower())
+    _preferred_by_wording(kept, job_description)
     _same_priority_per_group(kept, job_description)
     _english_names(kept, call, log)
     log(f"Job requirements: {len(kept)} found"
@@ -212,6 +213,16 @@ def _sentence_of(quote: str, hay: str) -> str:
 # fields of study are not skills ("computer science" was once proven by a Python line).
 _DEGREE_LINE = re.compile(r"\b(stud(y|ying|ies|ent of)|degree|bachelor|master'?s?|diploma|"
                           r"major(ing)? in|studium|studiengang|studierst|studierende|abschluss)\b")
+
+
+def _preferred_by_wording(reqs: list, job_description: str) -> None:
+    """An item whose ad line (or heading) says "Advantage:", "a plus", "beneficial" ...
+    is preferred, whatever the model said: Qwen3.5-4B marked Fraunhofer's
+    "Advantage: Experience with ROS/ROS 2" required (2026-12-09)."""
+    pref = [_norm(l) for l in checks.preferred_lines(job_description)]
+    for r in reqs:
+        if any(_quoted(r["quote"], line) for line in pref):
+            r["priority"] = "preferred"
 
 
 def _same_priority_per_group(reqs: list, job_description: str) -> None:
@@ -1194,12 +1205,16 @@ def recruiter_only_prompt(profile: dict, job: str, lang: str,
 
 # ----------------------------------------------------- stage 2: job requirements
 
+# At most 18, not 14, since 2026-12-09: Fraunhofer IPA's "Advantage: ROS/ROS 2,
+# force-controlled manipulation" came last and was cut off once Java and C# had
+# filled the list.
 REQUIREMENTS = """From this job ad, list the technical skills, tools and knowledge the
-candidate needs (at most 14).
+candidate needs (at most 18).
 For each item:
 - "skill": short standard name IN ENGLISH, 1-4 words, even if the ad is German
   (e.g. "motion planning", "PVD coating", "tribology")
-- "priority": "required", or "preferred" if the ad says nice-to-have / von Vorteil / a plus
+- "priority": "required", or "preferred" if the ad says nice-to-have / an advantage /
+  beneficial / desirable / von Vorteil / a plus (on the item or its heading)
 - "quote": the shortest exact phrase from the ad that names it (2-8 words), copied
   character for character in the ad's own language, never shortened with "..."
 One item per named tool or language: "Python, C++ and/or Matlab" is three items
@@ -1223,7 +1238,7 @@ Reminder: every "skill" is an ENGLISH name ("mapping algorithms", not
 
 REQUIREMENTS_SCHEMA = {
     "type": "object", "required": ["requirements"],
-    "properties": {"requirements": {"type": "array", "maxItems": 14, "items": {
+    "properties": {"requirements": {"type": "array", "maxItems": 18, "items": {
         "type": "object", "required": ["skill", "priority", "quote"],
         "properties": {"skill": {"type": "string"},
                        "priority": {"type": "string", "enum": ["required", "preferred"]},

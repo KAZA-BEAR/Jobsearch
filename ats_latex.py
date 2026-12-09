@@ -95,6 +95,20 @@ def _salutation(recipient: str, lang: str) -> tuple[str, str]:
     rec = (recipient or "").strip()
     if rec.lower() in GENERIC_RECIPIENTS:
         return t["generic_recipient"], t["generic_greeting"]
+    # A plain name from the ad ("Gianna Nitzsche") says nothing of gender: German
+    # "Sehr geehrte/r Gianna Nitzsche" reads as a form; "Guten Tag ..." is the
+    # neutral form. With "Frau" / "Herr" the formal greeting fits.
+    if lang == "de":
+        m = re.match(r"(frau|herr)\s+(.+)", rec, re.I)
+        if not m:
+            return rec, f"Guten Tag {rec}"
+        # "Frau Dr. Maria Muster" -> "Sehr geehrte Frau Dr. Muster" (it was
+        # "Sehr geehrte/r Dr. Muster")
+        frau = m.group(1).lower() == "frau"
+        name = _address(m.group(2), lang)
+        if name == m.group(2) and len(name.split()) >= 2:
+            name = " ".join(name.split()[1:])       # no title: the surname alone
+        return rec, f"{'Sehr geehrte Frau' if frau else 'Sehr geehrter Herr'} {name}"
     return rec, f"{t['greeting']} {_address(rec, lang)}"
 
 
