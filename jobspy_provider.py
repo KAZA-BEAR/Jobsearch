@@ -3,7 +3,7 @@ jobspy_provider.py — fallback job search via LinkedIn/Indeed/Glassdoor/Google/
 ZipRecruiter scraping (python-jobspy), for when a direct employer ATS board
 has no public API or its slug has gone stale.
 
-robotics_track.py and us_asia_jobs.py poll named employers' own ATS boards
+job_sources.py polls named employers' own ATS boards
 (Greenhouse/Lever/SmartRecruiters/Ashby/Recruitee) directly — accurate and
 keyless, but brittle: a board disappears the moment a company switches ATS
 vendor or renames its slug, and plenty of employers (Workday, SAP

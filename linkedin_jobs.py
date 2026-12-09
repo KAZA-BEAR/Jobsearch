@@ -483,16 +483,153 @@ def outputs_dir() -> Path:
     return path
 
 
+# --------------------------------------------------------------------------
+# Data files: settings.json and word_bank.json
+#
+# settings.json   remembered profile, API keys, SEC email, last clean-up, and the
+#                 sections "sweep" (the daily sweep's searches) and "sweep_state"
+#                 (when it last ran)
+# word_bank.json  sections "related" (suggested search keywords per profile skill) and
+#                 "profile_words" (your profile's words and their synonyms)
+#
+# Four files of their own until 2026-12-08 (below, LEGACY_FILES); each is moved into
+# its section the first time it is read, then into one backup folder. The app and the
+# scheduled sweep run as separate processes and both write settings.json, so a write
+# re-reads the file under a lock file, changes only its own keys and replaces the file
+# in one step.
+# --------------------------------------------------------------------------
+
+SETTINGS_FILE = "settings.json"
+WORD_BANK_FILE = "word_bank.json"
+LEGACY_FILES = {"sweep_config.json": (SETTINGS_FILE, "sweep"),
+                "sweep_state.json": (SETTINGS_FILE, "sweep_state"),
+                "related_skills.json": (WORD_BANK_FILE, "related"),
+                "profile_words.json": (WORD_BANK_FILE, "profile_words")}
+LEGACY_BACKUP_DIR = "old_data_files"
+_DATA_LOCK = threading.RLock()            # threads of this process
+_migrated: set[str] = set()
+
+
+class _FileLock:
+    """A lock file beside the data file, for the other process (app vs. scheduled
+    sweep). Waits up to `timeout` s; a lock older than a minute is a crashed writer's."""
+
+    def __init__(self, path: Path, timeout: float = 10.0):
+        self.path, self.timeout, self.fd = path.with_name(path.name + ".lock"), timeout, None
+
+    def __enter__(self):
+        end = time.monotonic() + self.timeout
+        while True:
+            try:
+                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > 60:
+                        self.path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() > end:
+                    return self               # give up waiting rather than hang the app
+                time.sleep(0.05)
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.path.unlink(missing_ok=True)
+
+
+def data_file(name: str) -> Path:
+    return data_dir() / name
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    for attempt in range(20):             # Windows: a reader may hold the file a moment
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _migrate(name: str) -> None:
+    """Move the legacy files that belong in `name` into their sections (once per run)."""
+    if name in _migrated:
+        return
+    _migrated.add(name)
+    base = data_dir()
+    for old, (target, key) in LEGACY_FILES.items():
+        src = base / old
+        if target != name or not src.exists():
+            continue
+        value = _read_json(src)
+        path = base / target
+        with _DATA_LOCK, _FileLock(path):
+            data = _read_json(path)
+            if key not in data:           # a section already there is newer than the file
+                data[key] = value
+                _write_json(path, data)
+            if _read_json(path).get(key) is None:
+                continue                  # not written: keep the old file
+        backup = base / LEGACY_BACKUP_DIR
+        backup.mkdir(exist_ok=True)
+        try:
+            src.replace(backup / old)
+        except OSError:
+            pass
+
+
+def read_data(name: str) -> dict:
+    """The whole data file (settings.json or word_bank.json); {} when missing or unreadable."""
+    _migrate(name)
+    return _read_json(data_file(name))
+
+
+def data_section(name: str, key: str) -> dict:
+    value = read_data(name).get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def update_data(name: str, change) -> dict:
+    """Re-read the file, let `change(data)` edit it in place, write it back. Returns it."""
+    _migrate(name)
+    path = data_file(name)
+    with _DATA_LOCK, _FileLock(path):
+        data = _read_json(path)
+        change(data)
+        _write_json(path, data)
+    return data
+
+
+def save_data_section(name: str, key: str, value: dict) -> None:
+    update_data(name, lambda d: d.__setitem__(key, value))
+
+
 def settings_path() -> Path:
-    """settings.json in the data folder: remembered profile, API keys, SEC email."""
-    return data_dir() / "settings.json"
+    """settings.json in the data folder: remembered profile, API keys, SEC email, sweep."""
+    return data_file(SETTINGS_FILE)
 
 
 def load_settings() -> dict:
-    try:
-        return json.loads(settings_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    return read_data(SETTINGS_FILE)
+
+
+def update_settings(**values) -> None:
+    """Set top-level keys in settings.json, leaving every other key as it is."""
+    update_data(SETTINGS_FILE, lambda d: d.update(values))
 
 
 def weekly_prune(store: "Store", log=print, days: int = 7) -> int | None:
@@ -508,8 +645,7 @@ def weekly_prune(store: "Store", log=print, days: int = 7) -> int | None:
     except ValueError:
         pass
     n = store.prune_stale(days)
-    settings["last_prune"] = now.isoformat(timespec="seconds")
-    settings_path().write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    update_settings(last_prune=now.isoformat(timespec="seconds"))
     log(f"[clean-up] Weekly check: removed {n} job(s) older than {days} days without an "
         "application deadline (tracked jobs and jobs with a deadline are kept).")
     return n

@@ -28,11 +28,7 @@ a = Analysis(
     hiddenimports=[
         # Local modules imported indirectly through the GUI
         'linkedin_jobs',
-        'eu_student_jobs',
-        'robotics_track',
-        'us_asia_jobs',
-        'company_radar',
-        'ats_prompts',
+        'job_sources',
         'ats_latex',
         'ats_pipeline',
         'ats_checks',
@@ -42,9 +38,7 @@ a = Analysis(
         'fit_score',
         'daily_sweep',
         'system_checks',
-        'doc_screen',
         'skill_bank',
-        'profile_words',
         'pypdf',
         'xml.etree.ElementTree',
         'email.utils',

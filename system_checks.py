@@ -86,7 +86,7 @@ def _api_ba():
 
 
 def _api_eures():
-    from eu_student_jobs import EuresProvider
+    from job_sources import EuresProvider
     return _count(EuresProvider().search("robotics", "", 1, False, country="DE"))
 
 
@@ -144,7 +144,7 @@ def _api_sec(email: str):
 
 
 def _api_mcf():
-    from us_asia_jobs import MyCareersFutureProvider
+    from job_sources import MyCareersFutureProvider
     p = MyCareersFutureProvider()
     jobs = p.search("robotics", 1)
     return PASS, f"answered via {p.working[1] if p.working else '?'}, {len(jobs)} jobs"
@@ -154,7 +154,7 @@ def _api_discovery(what: str):
     """One of the open-ended discovery sources: answers, and in the expected shape."""
     def check():
         import requests
-        from discover_jobs import UA, WIKI_UA
+        from employer_feeds import UA, WIKI_UA
         s = requests.Session()
         s.headers["User-Agent"] = UA
         if what == "crawl":
@@ -177,20 +177,20 @@ def _api_discovery(what: str):
 
 def _api_usajobs():
     _need("USAJOBS_API_KEY", "USAJOBS_EMAIL")
-    from us_asia_jobs import USAJobsProvider
+    from job_sources import USAJobsProvider
     return _count(USAJobsProvider().search("robotics", 1))
 
 
 def _api_adzuna():
     _need("ADZUNA_APP_ID", "ADZUNA_APP_KEY")
-    from us_asia_jobs import AdzunaProvider
+    from job_sources import AdzunaProvider
     return _count(AdzunaProvider().search("robotics engineer", "us", 1))
 
 
 def _api_adzuna_eu():
     _need("ADZUNA_APP_ID", "ADZUNA_APP_KEY")
-    from eu_student_jobs import ADZUNA_EU_DEFAULTS, keep_adzuna_europe
-    from us_asia_jobs import AdzunaProvider
+    from job_sources import ADZUNA_EU_DEFAULTS, keep_adzuna_europe
+    from job_sources import AdzunaProvider
     roles, fields = ADZUNA_EU_DEFAULTS["de"]
     jobs = AdzunaProvider().search(roles[0], "de", 1, any_of=fields)
     kept = sum(keep_adzuna_europe(j, False) for j in jobs)
@@ -215,9 +215,9 @@ def _api_jobspy():
 
 
 def api_checks(sec_email: str = "") -> list[tuple[str, callable]]:
-    from employer_feeds import SOURCES as RESEARCH
-    from robotics_track import ATS_ENDPOINTS, BOARDS
-    from us_asia_jobs import US_ASIA_BOARDS
+    from employer_feeds import RESEARCH_SOURCES as RESEARCH
+    from job_sources import ATS_ENDPOINTS, BOARDS
+    from job_sources import US_ASIA_BOARDS
 
     checks = [
         ("Arbeitsagentur (DE)", _api_ba),

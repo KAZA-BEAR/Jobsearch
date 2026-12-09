@@ -43,8 +43,8 @@ and by deterministic code checks before it reaches a document.
 | EURES | EU-wide jobs from the European Commission |
 | EURES (doctoral filter) | PhD positions across Europe |
 | Employer ATS boards | Greenhouse, Lever, SmartRecruiters, Ashby, Recruitee, Workday, Personio |
-| Research & new employers | Fraunhofer, DLR, Max Planck, TH Deggendorf feeds, plus open-ended discovery: thousands of startup and company job boards from Common Crawl's public index, career pages of research institutes and engineering companies (Wikidata), Y Combinator startups and Hacker News "Who is hiring?" (`discover_jobs.py`) |
-| New companies | Funding signals and new employers per market (`company_radar.py`) |
+| Research & new employers | Fraunhofer, DLR, Max Planck, TH Deggendorf feeds, plus open-ended discovery: thousands of startup and company job boards from Common Crawl's public index, career pages of research institutes and engineering companies (Wikidata), Y Combinator startups and Hacker News "Who is hiring?" (`employer_feeds.py`) |
+| New companies | Funding signals and new employers per market (`employer_feeds.py`) |
 | LinkedIn / Indeed (optional) | via `python-jobspy` (free, no key), with each LinkedIn posting's full description |
 | US / Asia | USAJOBS and Adzuna (free keys), MyCareersFuture (Singapore), employer ATS boards |
 
@@ -336,7 +336,7 @@ investment vehicles such as "… Fund LP" or "a Series of …" are skipped), **F
 for a public job board on Greenhouse, Lever, SmartRecruiters, Ashby, Recruitee and
 Personio. A typed name updates a company already listed ("AMP Robotics" → "AMP Robotics
 Corp"). **More ▾ → Copy board entries** copies ready-to-paste lines for monitoring them
-permanently: `Board(…)` lines for `robotics_track.py` and `PersonioCompany(…)` lines for
+permanently: `Board(…)` lines for `job_sources.py` and `PersonioCompany(…)` lines for
 `employer_feeds.py`. Each company's market code comes from its job locations (DE, CH,
 NL, GB…).
 
@@ -365,7 +365,7 @@ SPI → "Serial Peripheral Interface". Select suggestions and add them to a sear
 widen the searches: the fit score, CV and letters never use them. The check runs at start,
 when you pick a profile and every two minutes while the app is open; only new skills are
 looked up (about 5 s each; about 3 minutes for a whole profile). Results are kept in
-`related_skills.json` in the data folder; **Look up again** redoes them all.
+`word_bank.json` in the data folder; **Look up again** redoes them all.
 
 **Daily sweep** (Settings → Daily sweep…) shows only the fit alert and the Windows schedule; the sources, startup/notification options, search terms and suggested keywords are in sections you open one at a time (**Sources ▸**, **Startup & notifications ▸**, **Search terms ▸**, **Suggested keywords ▸**), each showing a summary while closed. It can also cover Adzuna Europe and the US and
 Asia-Pacific: US & Asia employer boards, USAJOBS, Adzuna and MyCareersFuture. They are
@@ -419,12 +419,8 @@ python daily_sweep.py --force              # ignore the once-per-day limit
 python daily_sweep.py --install 08:00      # register a daily Windows task
 python daily_sweep.py --uninstall
 
-python robotics_track.py phd --field robotics --countries DE,NL,SE,CH
-python us_asia_jobs.py --help              # US / Asia-Pacific sources
 python jobspy_provider.py search "robotics engineer" --location Berlin --pages 2
 python linkedin_jobs.py export jobs.csv
-python discover_jobs.py crawl wikidata yc hn --region germany   # find new employers
-python discover_jobs.py sites https://www.example-robotics.de   # read any company or lab site
 python skill_bank.py --out .               # skill word bank from the ads' requirement sections
 ```
 
@@ -593,10 +589,15 @@ For a signature and photo, put `sig.png` and `profile_pic.png` in
 **Data folder:** `%APPDATA%\JobsearchAssistant` for the `.exe`; the project folder when run from
 source. (The app was called *EU Job Search* until October 2026; on its first start the
 new version moves an existing `%APPDATA%\EUJobSearch` folder here.) Contains the job database (`robotics_jobs.db`), `company_radar.db`,
-`sweep_config.json`, `sweep_state.json`, `settings.json` (remembered profile path, API
-keys, SEC contact email, discovery options), `embed_cache.json`, `discovery_cache.json`
+`settings.json` (remembered profile path, API keys, SEC contact email, discovery options,
+and the daily sweep's searches and last run), `word_bank.json` (suggested search keywords
+and your profile's words with their synonyms), `profile_backups\` (the last 30 versions
+of profile.json saved from the Profile page), `embed_cache.json`, `discovery_cache.json`
 and `crash.log` (each start and normal close, and the traceback of any error, since the
-`.exe` has no console).
+`.exe` has no console). Until December 2026 the sweep settings, its last-run record, the
+suggested keywords and the profile words were four files of their own; the first start of
+a newer version moves them into `settings.json` and `word_bank.json` and keeps the
+originals in `old_data_files\`.
 Generated CVs and letters go to `ats_outputs\` in the project folder instead (see
 [Output files](#output-files)).
 
@@ -622,22 +623,16 @@ Generated CVs and letters go to `ats_outputs\` in the project folder instead (se
 |---|---|
 | `job_gui.py` | desktop app (Tkinter); `--ats` and `--sweep` headless modes |
 | `ats_pipeline.py` | CV/letter pipeline: model calls, drafting, merging, fact-check, outputs |
-| `ats_plan.py` | profile check, requirement extraction, gap analysis (incl. meaning-based matching via Ollama embeddings), rewrite plan |
-| `ats_checks.py` | all deterministic checks, keyword and style analysis |
-| `ats_prompts.py` | prompts and JSON schemas for the model |
+| `ats_plan.py` | profile check, requirement extraction, gap analysis (incl. meaning-based matching via Ollama embeddings), rewrite plan, and the prompts and JSON schemas sent to the models |
+| `ats_checks.py` | all deterministic checks, keyword and style analysis, and Screen documents (text extraction, ATS checks, style and token-rank (GLTR) AI-likeness) |
 | `ats_latex.py` | LaTeX templates for CVs and letters, and per-market conventions (photo, date of birth, nationality) |
 | `fit_score.py` | 0–100 fit score, profile lookup, and suggested search keywords for your skills (ESCO + local model) |
 | `daily_sweep.py` | once-a-day sweep and Windows task |
-| `skill_bank.py` | skill word bank from the requirement sections of the saved ads |
-| `doc_screen.py` | Screen documents: text extraction, ATS checks, style and token-rank (GLTR) AI-likeness |
+| `skill_bank.py` | skill word bank from the requirement sections of the saved ads, and your profile's words with their synonyms (Profile page) |
 | `system_checks.py` | the health checks (Settings): API, Ollama, hardware and pipeline |
 | `linkedin_jobs.py` | job model, SQLite store, shared HTTP helpers, LinkedIn APIs |
-| `eu_student_jobs.py` | EURES and student-job classification |
-| `robotics_track.py` | PhD positions (EURES doctoral filter) and employer ATS boards |
-| `employer_feeds.py` | further sources: Arbeitsagentur, Personio, Workday, research institutes |
-| `company_radar.py` | newly hiring companies |
-| `discover_jobs.py` | open-ended discovery: Common Crawl job boards, career-page detector, Wikidata, YC, HN |
-| `us_asia_jobs.py` | US / Asia-Pacific sources |
+| `job_sources.py` | EURES and student-job classification, PhD positions (EURES doctoral filter), employer ATS boards, US / Asia-Pacific sources |
+| `employer_feeds.py` | Arbeitsagentur, Personio, Workday, research institutes; newly hiring companies; open-ended discovery (Common Crawl job boards, career-page detector, Wikidata, YC, HN) |
 | `jobspy_provider.py` | optional LinkedIn/Indeed engine (`python jobspy_provider.py install` installs it) |
 | `build.bat`, `jobsearch.spec` | Windows build |
 

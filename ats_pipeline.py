@@ -35,7 +35,7 @@ from pathlib import Path
 import ats_checks as checks
 import ats_latex as latex
 import ats_plan as planning
-import ats_prompts as prompts
+import ats_plan as prompts
 from ats_latex import get_region
 
 # "ollama" (its own API), or "openai" for any other OpenAI-compatible server

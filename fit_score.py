@@ -38,7 +38,8 @@ from pathlib import Path
 
 import requests
 
-from linkedin_jobs import Job, Store, data_dir
+from linkedin_jobs import (WORD_BANK_FILE, Job, Store, data_dir, data_section, load_settings,
+                           save_data_section, update_settings)
 
 
 # Profile term (lower-case) -> extra spellings to match in a posting.
@@ -361,21 +362,10 @@ class FitScorer:
         return self.explain(job).score
 
 
-def _settings_file() -> Path:
-    from linkedin_jobs import data_dir
-    return data_dir() / "settings.json"
-
-
 def remember_profile_path(path) -> None:
     """Store the profile the user picked, so the next start uses it again."""
-    f = _settings_file()
     try:
-        settings = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except (OSError, ValueError):
-        settings = {}
-    settings["profile_path"] = str(Path(path).resolve())
-    try:
-        f.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        update_settings(profile_path=str(Path(path).resolve()))
     except OSError:
         pass
 
@@ -396,10 +386,10 @@ def default_profile_path() -> Path:
     from linkedin_jobs import data_dir
     candidates = []
     try:
-        remembered = json.loads(_settings_file().read_text(encoding="utf-8")).get("profile_path")
+        remembered = load_settings().get("profile_path")
         if remembered:
             candidates.append(Path(remembered))
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         pass
     candidates.append(data_dir() / "profile.json")
     if getattr(sys, "frozen", False):
@@ -455,7 +445,7 @@ def rescore(store: Store, scorer: FitScorer, only_missing: bool = False) -> int:
 # Daily sweep -> Suggested keywords). It never feeds the CV, the letter or the fit
 # score: these are words to search with, not skills the candidate has.
 # 
-# Stored in related_skills.json in the data folder. Only skills that are new since the
+# Stored in word_bank.json (section "related") in the data folder. Only skills that are new since the
 # last run are looked up; a failed lookup is retried next time.
 # ==========================================================================
 
@@ -463,10 +453,6 @@ ESCO = "https://ec.europa.eu/esco/api"
 ESCO_UA = "jobsearch-assistant/1.0 (personal job search; related-skill lookup)"
 ESCO_TIMEOUT = 30
 _RELATED_LOCK = threading.Lock()          # one refresh at a time (start-up and a profile change)
-
-
-def related_store_path() -> Path:
-    return data_dir() / "related_skills.json"
 
 
 def skill_terms(profile: dict) -> list[str]:
@@ -489,16 +475,12 @@ def profile_key(profile: dict) -> str:
 
 
 def load_related() -> dict:
-    try:
-        return json.loads(related_store_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    """Section "related" of word_bank.json (related_skills.json until 2026-12-08)."""
+    return data_section(WORD_BANK_FILE, "related")
 
 
 def _save_related(data: dict) -> None:
-    tmp = related_store_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(related_store_path())
+    save_data_section(WORD_BANK_FILE, "related", data)
 
 
 def esco_candidates(term: str, session: requests.Session) -> list[str]:

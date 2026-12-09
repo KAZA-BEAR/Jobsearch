@@ -31,8 +31,8 @@ from tkinter import font as tkfont
 
 from linkedin_jobs import (Store, Job, STATUSES, age_hours, data_dir, parse_posted,
                            apply_saved_api_keys, cached_description, outputs_dir,
-                           load_settings, settings_path, weekly_prune)
-from eu_student_jobs import (MARKETS, KINDS, EuresProvider, classify, is_student_suitable,
+                           load_settings, settings_path, update_settings, weekly_prune)
+from job_sources import (MARKETS, KINDS, EuresProvider, classify, is_student_suitable,
                              matches_field,
                              ADZUNA_EUROPE, ADZUNA_EU_DEFAULTS, keep_adzuna_europe)
 from ats_pipeline import (
@@ -40,7 +40,7 @@ from ats_pipeline import (
     PipelineError, _same_model, list_local_models, run as ats_run,
 )
 from ats_latex import DEFAULT_REGION, REGIONS as ATS_REGIONS
-from company_radar import (
+from employer_feeds import (
     FormDScanner,
     BoardProber,
     company_base_key,
@@ -48,16 +48,16 @@ from company_radar import (
     emerging_employers,
     FUNDING_KEYWORDS,
 )
-from us_asia_jobs import (
+from job_sources import (
     US_ASIA_BOARDS,
-    COUNTRY_NAMES as US_ASIA_COUNTRY_NAMES,
+    US_ASIA_COUNTRY_NAMES,
     REGIONS as US_ASIA_REGIONS,
     USAJobsProvider,
     AdzunaProvider,
     MyCareersFutureProvider,
     _keep as us_asia_keep,
 )
-from robotics_track import (
+from job_sources import (
     BOARDS,
     ATSBoards,
     PhdProvider,
@@ -68,24 +68,23 @@ from robotics_track import (
     GRAD_MARKERS,
     MECHATRONICS_MARKERS,
     SENIOR_MARKERS,
-    COUNTRY_NAMES as EU_COUNTRY_NAMES,
+    EU_COUNTRY_NAMES,
 )
 from jobspy_provider import JobSpyProvider, DEFAULT_SITES, INDEED_COUNTRIES
 from employer_feeds import BAJobsucheProvider, OFFER_TYPES as BA_OFFER_TYPES
 from employer_feeds import (COMPANIES as PERSONIO_COMPANIES, PersonioCompany, PersonioFeeds,
                            slug_candidates as personio_slug_candidates)
 from employer_feeds import SITES as WORKDAY_SITES, WorkdayBoards, parse_url as parse_workday_url
-from employer_feeds import SOURCES as RESEARCH_SOURCES, ResearchFeeds
-from discover_jobs import REGIONS as DISCOVERY_REGIONS, SOURCES as DISCOVERY_SOURCES, Discovery
+from employer_feeds import RESEARCH_SOURCES, ResearchFeeds
+from employer_feeds import REGIONS as DISCOVERY_REGIONS, DISCOVERY_SOURCES, Discovery
 from fit_score import (FitScorer, default_profile_path, is_bundled_copy, load_default_scorer,
                        remember_profile_path, rescore)
 import daily_sweep
 import fit_score
 import system_checks
-import doc_screen
+import ats_checks
 import skill_bank
-import profile_words
-
+import skill_bank
 # board.country ("DE", "US", "JP", ...) -> jobspy's expected country_indeed spelling
 JOBSPY_COUNTRY_NAMES = {**EU_COUNTRY_NAMES, **US_ASIA_COUNTRY_NAMES}
 
@@ -151,9 +150,7 @@ API_KEYS = (
 
 
 def save_api_keys(keys: dict[str, str]) -> None:
-    settings = load_settings()
-    settings["api_keys"] = {k: v for k, v in keys.items() if v}
-    settings_path().write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    update_settings(api_keys={k: v for k, v in keys.items() if v})
     for name, value in keys.items():
         if value:
             os.environ[name] = value
@@ -202,7 +199,7 @@ def _split_list(text: str) -> list[str]:
             depth += 1
         elif ch in ")]":
             depth -= 1
-        if ch in ",;" and depth <= 0:
+        if ch in ",;\n" and depth <= 0:
             out.append(cur)
             cur = ""
         else:
@@ -225,7 +222,9 @@ class RecordList(ttk.Frame):
         self.cur: int | None = None
         left = ttk.Frame(self)
         left.pack(side="left", fill="y")
-        self.lb = tk.Listbox(left, width=36, exportselection=False, activestyle="none",
+        # wide enough for "M.Eng Mechatronics & Cyber-Physical Systems"; the label is
+        # the entry's main field only (degree, job title, project), see PROFILE_LISTS
+        self.lb = tk.Listbox(left, width=42, exportselection=False, activestyle="none",
                              relief="flat", highlightthickness=1)
         self.lb.pack(fill="both", expand=True)
         self.lb.bind("<<ListboxSelect>>", lambda _e: self._select())
@@ -240,9 +239,11 @@ class RecordList(ttk.Frame):
         self.widgets: dict[str, tuple] = {}
         for r, (key, label, kind) in enumerate(fields):
             ttk.Label(form, text=label).grid(row=r, column=0, sticky="nw", pady=4, padx=(0, 10))
-            if kind in ("lines", "text"):
-                w = tk.Text(form, height=6 if kind == "lines" else 3, wrap="word", relief="flat",
-                            undo=True, highlightthickness=1, font=("Segoe UI", 10))
+            if kind in ("lines", "text", "list"):
+                # a comma list wraps over two lines: a one-line entry hid most of the
+                # coursework and research interests
+                w = tk.Text(form, height={"lines": 6, "text": 3, "list": 2}[kind], wrap="word",
+                            relief="flat", undo=True, highlightthickness=1, font=("Segoe UI", 10))
                 w.grid(row=r, column=1, sticky="nsew", pady=4)
                 form.rowconfigure(r, weight=1 if kind == "lines" else 0)
             elif kind == "status":
@@ -254,7 +255,7 @@ class RecordList(ttk.Frame):
             self.widgets[key] = (w, kind)
         hints = []
         if any(k == "list" for _a, _b, k in fields):
-            hints.append("Lists: separate with commas.")
+            hints.append("Lists: separate with commas or new lines.")
         if any(k == "lines" for _a, _b, k in fields):
             hints.append("Bullets: one per line.")
         if hints:
@@ -266,23 +267,22 @@ class RecordList(ttk.Frame):
 
     def _read(self, key):
         w, kind = self.widgets[key]
-        if kind in ("lines", "text"):
+        if kind in ("lines", "text", "list"):
             raw = w.get("1.0", "end").strip()
-            return [l.strip(" •-\t") for l in raw.splitlines() if l.strip(" •-\t")] if kind == "lines" else raw
-        raw = w.get().strip()
-        return _split_list(raw) if kind == "list" else raw
+            if kind == "lines":
+                return [l.strip(" •-\t") for l in raw.splitlines() if l.strip(" •-\t")]
+            return _split_list(raw) if kind == "list" else raw
+        return w.get().strip()
 
     def _write(self, key, value):
         w, kind = self.widgets[key]
-        if kind in ("lines", "text"):
+        if kind in ("lines", "text", "list"):
             w.delete("1.0", "end")
-            if kind == "lines" and isinstance(value, list):
-                value = "\n".join(str(v) for v in value)
+            if isinstance(value, list):
+                value = ("\n" if kind == "lines" else ", ").join(str(v) for v in value)
             w.insert("1.0", str(value or ""))
             w.edit_reset()
         else:
-            if kind == "list" and isinstance(value, list):
-                value = ", ".join(str(v) for v in value)
             w.delete(0, "end")
             w.insert(0, "" if value is None else str(value))
 
@@ -379,8 +379,12 @@ class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("Jobsearch Assistant")
-        self.geometry("1320x800")
-        self.minsize(1000, 640)
+        # 1320x800, but never taller or wider than the screen less the taskbar and title
+        # bar: at 125% scaling 800 px reached under the taskbar and hid "Run sweep now"
+        w = min(1320, self.winfo_screenwidth() - 40)
+        h = min(800, self.winfo_screenheight() - 110)
+        self.geometry(f"{w}x{h}+{max(0, (self.winfo_screenwidth() - w) // 2)}+10")
+        self.minsize(1000, min(640, h))
 
         apply_saved_api_keys()
         self.scorer: FitScorer | None = load_default_scorer()
@@ -570,9 +574,9 @@ class App(tk.Tk):
         # 13 pt: "Jobsearch Assistant" at 14 pt is 167 px, wider than the 164 px the
         # 200 px sidebar leaves after its padding
         tk.Label(side, text="Jobsearch Assistant", bg=self.SIDE, fg="white", anchor="w",
-                 font=("Segoe UI Semibold", 13)).pack(fill="x", padx=18, pady=(20, 0))
+                 font=("Segoe UI Semibold", 13)).pack(fill="x", padx=(18, 8), pady=(20, 0))
         tk.Label(side, text="Robotics · Mechatronics", bg=self.SIDE, fg=self.SIDE_DIM,
-                 anchor="w").pack(fill="x", padx=18, pady=(0, 22))
+                 anchor="w").pack(fill="x", padx=(18, 8), pady=(0, 22))
         self._nav: dict[str, tk.Label] = {}
         for key, label in self.NAV:
             b = tk.Label(side, text=label, bg=self.SIDE, fg=self.SIDE_FG, anchor="w",
@@ -1360,12 +1364,10 @@ class App(tk.Tk):
         region = self.disc_region.get()
         entry_only = self.disc_entry.get()
         budget, site_budget = self.disc_budget.get(), self.disc_site_budget.get()
-        settings = load_settings()
-        settings["discovery"] = {"keywords": kw, "region": region, "entry_only": entry_only,
-                                 "institutes": sources, "sources": discover, "budget": budget,
-                                 "site_budget": site_budget, "urls": " ".join(urls)}
         try:
-            settings_path().write_text(json.dumps(settings, indent=2), encoding="utf-8")
+            update_settings(discovery={"keywords": kw, "region": region, "entry_only": entry_only,
+                                       "institutes": sources, "sources": discover, "budget": budget,
+                                       "site_budget": site_budget, "urls": " ".join(urls)})
         except OSError:
             pass
 
@@ -1846,7 +1848,7 @@ class App(tk.Tk):
 
     def _sweep_save(self) -> None:
         daily_sweep.save_config(self._sweep_collect())
-        self.log(f"sweep settings saved → {daily_sweep.CONFIG_PATH}")
+        self.log(f"sweep settings saved → {daily_sweep.CONFIG_PATH} (section \"sweep\")")
         self._sweep_refresh_status()
 
     def _sweep_refresh_status(self) -> None:
@@ -2022,7 +2024,7 @@ class App(tk.Tk):
         return False
 
     def _store_us_asia(self, jobs: list[Job], w: Worker, strict: bool) -> None:
-        """Same filter as the us_asia_jobs.py commands: robotics/mechatronics
+        """Same filter as job_sources._keep: robotics/mechatronics
         roles, no senior titles, and with strict only explicit entry level."""
         new = kept = 0
         for job in jobs:
@@ -2550,16 +2552,16 @@ class App(tk.Tk):
             ("location", "Location", "str"), ("start", "Start", "str"), ("end", "End", "str"),
             ("status", "Status", "status"), ("coursework", "Coursework", "list"),
             ("research_interests", "Research interests", "list"), ("thesis", "Thesis", "str")),
-         ("degree", "institution")),
+         ("degree",)),
         ("experience", "Experience", (
             ("title", "Job title", "str"), ("employer", "Employer", "str"),
             ("location", "Location", "str"), ("start", "Start", "str"), ("end", "End", "str"),
             ("bullets", "Bullets", "lines"), ("tools", "Tools", "list")),
-         ("title", "employer")),
+         ("title",)),
         ("projects", "Projects", (
             ("name", "Name", "str"), ("context", "Context", "str"), ("year", "Year", "str"),
             ("bullets", "Bullets", "lines")),
-         ("name", "year")),
+         ("name",)),
         ("skills", "Skills", (("group", "Group", "str"), ("items", "Skills", "list")), ("group",)),
         ("languages", "Languages", (("language", "Language", "str"),
                                     ("level", "Level (e.g. B1, Fluent, Native)", "str")),
@@ -2580,15 +2582,24 @@ class App(tk.Tk):
         top.pack(fill="x")
         self.pf_path_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.pf_path_var, style="Muted.TLabel").pack(side="left")
-        self.pf_status = tk.StringVar(value="")
-        ttk.Label(page, textvariable=self.pf_status, foreground=self.GOOD, wraplength=1000,
-                  justify="left").pack(fill="x", pady=(4, 0))
-
         body = ttk.Frame(page)
         body.pack(fill="both", expand=True, pady=(10, 0))
+        # The status line takes room only while it has something to say: empty, it left
+        # a blank band above the editor.
+        self.pf_status = tk.StringVar(value="")
+        status = ttk.Label(page, textvariable=self.pf_status, foreground=self.GOOD, wraplength=1000,
+                           justify="left")
+
+        def show_status(*_):
+            if self.pf_status.get():
+                status.pack(fill="x", pady=(4, 0), before=body)
+            else:
+                status.pack_forget()
+        self.pf_status.trace_add("write", show_status)
+        # as tall as its entries (height is set once they are added), not the whole page
         menu = tk.Listbox(body, width=18, exportselection=False, activestyle="none", relief="flat",
                           highlightthickness=1, font=("Segoe UI", 11))
-        menu.pack(side="left", fill="y")
+        menu.pack(side="left", anchor="n")
         self.pf_menu = menu
         stack = ttk.Frame(body)
         stack.pack(side="left", fill="both", expand=True, padx=(16, 0))
@@ -2634,20 +2645,23 @@ class App(tk.Tk):
             self.pf_lines[key] = t
 
         f = section("words", "Word bank")
+        # buttons on their own row and the note under them: on one row with the note, the
+        # buttons were pushed out of a 1320 px window
         bar = ttk.Frame(f)
         bar.pack(fill="x")
-        ttk.Label(bar, text="Words from your profile and the other names job ads use for them. "
-                            "Green = added by the last save.", style="Muted.TLabel").pack(side="left")
-        ttk.Button(bar, text="Write word bank", command=self.write_skill_bank).pack(side="right")
-        ttk.Button(bar, text="Look up model synonyms",
-                   command=self._pf_model_synonyms).pack(side="right", padx=6)
-        heads = (("word", "Word", 200), ("type", "Type", 120), ("syn", "Synonyms", 520), ("added", "Added", 90))
+        ttk.Button(bar, text="Look up model synonyms", command=self._pf_model_synonyms).pack(side="left")
+        ttk.Button(bar, text="Write word bank", command=self.write_skill_bank).pack(side="left", padx=6)
+        self.pf_words_note = tk.StringVar(value="")
+        ttk.Label(f, textvariable=self.pf_words_note, style="Muted.TLabel", wraplength=900,
+                  justify="left").pack(fill="x", pady=(6, 0))
+        # narrow starting widths: only Synonyms stretches, so Added is never cut off
+        heads = (("word", "Word", 170), ("type", "Type", 110), ("syn", "Synonyms", 260), ("added", "Added", 100))
         box = ttk.Frame(f)
-        box.pack(fill="both", expand=True, pady=(8, 0))
+        box.pack(fill="both", expand=True, pady=(6, 0))
         self.pf_words = ttk.Treeview(box, columns=[h[0] for h in heads], show="headings")
         for name, label, width in heads:
             self.pf_words.heading(name, text=label)
-            self.pf_words.column(name, width=width, anchor="w", stretch=name == "syn")
+            self.pf_words.column(name, width=width, minwidth=60, anchor="w", stretch=name == "syn")
         sb = ttk.Scrollbar(box, orient="vertical", command=self.pf_words.yview)
         self.pf_words.configure(yscrollcommand=sb.set)
         self.pf_words.pack(side="left", fill="both", expand=True)
@@ -2655,6 +2669,7 @@ class App(tk.Tk):
         self.pf_words.tag_configure("new", foreground=self.GOOD)
         self.pf_words.tag_configure("pending", foreground=self.MUTED)
 
+        menu.configure(height=len(self.pf_order))
         menu.bind("<<ListboxSelect>>", lambda _e: self._pf_show_section())
         self._pf_section = ""
         self._pf_new_words: set[str] = set()
@@ -2667,9 +2682,9 @@ class App(tk.Tk):
         self._pf_load()
         # first start: fill the word bank from the profile as it is, so the first save
         # reports only what that save adds
-        if self._pf_loaded and not (profile_words.load().get("terms")):
+        if self._pf_loaded and not (skill_bank.load_words().get("terms")):
             try:
-                profile_words.apply_profile(self._pf_loaded)
+                skill_bank.apply_profile(self._pf_loaded)
             except Exception as exc:
                 print(f"[profile] word bank start failed: {exc}", file=sys.stderr)
 
@@ -2828,11 +2843,11 @@ class App(tk.Tk):
         """Check the profile against the word bank: new degrees, education, skills ...
         are added with built-in synonyms now, model synonyms in the background."""
         try:
-            report = profile_words.apply_profile(prof)
+            report = skill_bank.apply_profile(prof)
         except Exception as exc:
             self.log(f"[profile] Word bank update failed: {exc}")
             return
-        msg = profile_words.describe(report)
+        msg = skill_bank.describe_word_changes(report)
         self.log(f"[profile] {msg}")
         self._pf_new_words = set() if report["first_run"] else {w for w, _k, _s in report["new"]}
         if announce:
@@ -2843,24 +2858,26 @@ class App(tk.Tk):
             self._pf_show_words()
         if report["new"] or report["removed"]:
             self._skills_loaded = False       # the Skills page rebuilds with the new words
-        if profile_words.pending_model_words():
+        if skill_bank.pending_model_words():
             self._pf_model_synonyms(quiet=True)
 
     def _pf_model_synonyms(self, quiet: bool = False) -> None:
         if self._pf_syn_running:
             return
-        if not profile_words.pending_model_words():
+        if not skill_bank.pending_model_words():
             if not quiet:
                 self.pf_status.set("Every word already has model synonyms.")
             return
         self._pf_syn_running = True
+        if self._pf_section == "words":
+            self._pf_show_words()             # the note says the lookup is running
         base_url = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
         judge = self.ats_model.get().strip() or DEFAULT_LOCAL_MODELS
         log = lambda m: self._ui(lambda m=m: self.log(m))
 
         def work():
             try:
-                profile_words.add_model_synonyms(base_url, judge, log)
+                skill_bank.add_model_synonyms(base_url, judge, log)
             finally:
                 def done():
                     self._pf_syn_running = False
@@ -2872,13 +2889,18 @@ class App(tk.Tk):
     def _pf_show_words(self) -> None:
         tree = self.pf_words
         tree.delete(*tree.get_children())
-        for r in profile_words.rows():
+        rows = skill_bank.word_rows()
+        for r in rows:
             syns = r["builtin"] + [s for s in r["model"] if s not in r["builtin"]]
-            text = ", ".join(syns) or "-"
-            if not r["model_done"]:
-                text += "   (model synonyms pending)"
             tag = "new" if r["word"] in self._pf_new_words else ("pending" if not r["model_done"] else "")
-            tree.insert("", "end", tags=(tag,), values=(r["word"], r["type"], text, r["added"]))
+            tree.insert("", "end", tags=(tag,), values=(r["word"], r["type"], ", ".join(syns) or "-", r["added"]))
+        # one note for words still waiting for model synonyms, not a suffix on every row
+        pending = sum(not r["model_done"] for r in rows)
+        note = "Words from your profile and the other names job ads use for them. Green = added by the last save."
+        if pending:
+            note += (f" Grey = model synonyms not looked up yet ({pending} word(s)"
+                     + ("; looking them up now)." if self._pf_syn_running else "; needs the local model running)."))
+        self.pf_words_note.set(note)
 
     # ---------------- page: screen documents ----------------
 
@@ -2927,7 +2949,7 @@ class App(tk.Tk):
             self.scr_out.tag_configure(tag, foreground=colour)
         self.scr_out.tag_configure("h", font=("Segoe UI Semibold", 12), spacing1=8, spacing3=4)
         self.scr_out.tag_configure("big", font=("Segoe UI Semibold", 14))
-        ttk.Label(page, text=doc_screen.CAVEATS, style="Muted.TLabel", wraplength=900,
+        ttk.Label(page, text=ats_checks.CAVEATS, style="Muted.TLabel", wraplength=900,
                   justify="left").pack(fill="x", pady=(6, 0))
 
     def _screen_browse(self) -> None:
@@ -2967,10 +2989,10 @@ class App(tk.Tk):
 
     def _screen_one(self, path, profile, job_text, ranks, rank_error) -> tuple[list, str, int]:
         """The report for one PDF, and its AI-flag level."""
-        doc = doc_screen.extract(path)
-        view = doc_screen.ats_view(doc, Path(path).name, profile, job_text)
-        style = doc_screen.style_report(doc["text"])
-        level, why = doc_screen.verdict(style, ranks)
+        doc = ats_checks.extract(path)
+        view = ats_checks.ats_view(doc, Path(path).name, profile, job_text)
+        style = ats_checks.style_report(doc["text"])
+        level, why = ats_checks.verdict(style, ranks)
         parts = [(f"{Path(path).name}\n", "h")]
         parts += [("Chance of being flagged as AI-written: ", "big"),
                   (f"{level.upper()}\n", ("big", level))]
@@ -3021,15 +3043,15 @@ class App(tk.Tk):
                     profile = json.loads(Path(profile_path).read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     profile = None
-                pdfs = doc_screen.output_pdfs(path, log=lambda m: w.log(f"[screen] {m}"))
+                pdfs = ats_checks.output_pdfs(path, log=lambda m: w.log(f"[screen] {m}"))
                 self._ui(lambda: self._screen_write(
                     [(f"Screening {', '.join(p.name for p in pdfs)}…\n", "muted")]))
                 # one deep check per kind: the ATS and styled PDFs carry the same text
                 ranks_by_kind, out = {}, []
                 for pdf in pdfs:
-                    kind = doc_screen.doc_kind(pdf)
+                    kind = ats_checks.doc_kind(pdf)
                     ranks, rank_error = ranks_by_kind.get(kind, (None, ""))
-                    text = doc_screen.extract(pdf)["text"]
+                    text = ats_checks.extract(pdf)["text"]
                     if deep and kind not in ranks_by_kind and len(text.split()) >= 40:
                         last = [0]
 
@@ -3040,7 +3062,7 @@ class App(tk.Tk):
                                 self._ui(lambda p=pct: self.status.set(f"Deep AI check, {name}… {p}%"))
                         try:
                             w.log(f"[screen] Deep AI check of {pdf.name} with {judge}…")
-                            ranks = doc_screen.token_ranks(text, judge, base_url, progress, w.cancelled)
+                            ranks = ats_checks.token_ranks(text, judge, base_url, progress, w.cancelled)
                         except Exception as exc:      # server down, model missing, cancelled
                             rank_error = str(exc)
                         ranks_by_kind[kind] = (ranks, rank_error)
@@ -3124,7 +3146,7 @@ class App(tk.Tk):
         ttk.Label(bar, textvariable=self.radar_summary, style="Muted.TLabel").pack(side="left", padx=8)
         m = tk.Menu(bar, tearoff=False)
         m.add_command(label="Export watchlist CSV…", command=self.export_radar)
-        m.add_command(label="Copy board entries (for robotics_track.py)",
+        m.add_command(label="Copy board entries (for job_sources.py)",
                       command=self.copy_radar_boards)
         self._menu_button(bar, "More ▾", m).pack(side="right")
 
@@ -3147,20 +3169,20 @@ class App(tk.Tk):
 
     def copy_radar_boards(self) -> None:
         """What the command-line watchlist prints: Board(...) lines for companies
-        with a live board, ready to paste into BOARDS in robotics_track.py."""
+        with a live board, ready to paste into BOARDS in job_sources.py."""
         rows = [r for r in self.radar_rows.values() if r["ats"]]
         if not rows:
             messagebox.showinfo("No boards yet",
                                 "No tracked company has a known job board. Run 'Probe' first.")
             return
-        # Personio boards are read by employer_feeds.py, not robotics_track.py (whose
+        # Personio boards are read by employer_feeds.py, not job_sources.py's ATSBoards (whose
         # ATS list has no Personio): as Board(...) lines they could not be fetched.
         boards = [r for r in rows if r["ats"] != "personio"]
         personio = [r for r in rows if r["ats"] == "personio"]
         market = lambda r: r["market"] if len(r["market"] or "") == 2 else "DE"
         parts = []
         if boards:
-            parts.append("# robotics_track.py, BOARDS:\n" + "\n".join(
+            parts.append("# job_sources.py, BOARDS:\n" + "\n".join(
                 f'    Board("{r["name"]}", "{r["ats"]}", "{r["ats_slug"]}", '
                 f'"{r["market"]}", "robotics"),' for r in boards))
         if personio:
@@ -3169,7 +3191,7 @@ class App(tk.Tk):
                 for r in personio))
         self.clipboard_clear()
         self.clipboard_append("\n\n".join(parts))
-        self.log(f"copied {len(boards)} Board(...) entries for robotics_track.py and "
+        self.log(f"copied {len(boards)} Board(...) entries for job_sources.py and "
                  f"{len(personio)} PersonioCompany(...) entries for employer_feeds.py - paste "
                  "them there to monitor these companies permanently")
 
@@ -3219,10 +3241,8 @@ class App(tk.Tk):
         months = self.radar_months.get()
         email = self.radar_email.get().strip()
         if email != load_settings().get("sec_email", ""):
-            settings = load_settings()
-            settings["sec_email"] = email
             try:
-                settings_path().write_text(json.dumps(settings, indent=2), encoding="utf-8")
+                update_settings(sec_email=email)
             except OSError:
                 pass
 

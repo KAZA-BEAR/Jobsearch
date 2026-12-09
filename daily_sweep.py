@@ -5,8 +5,8 @@ daily_sweep.py — run your saved searches once a day and report what's new.
 Applying in the first 24-48 hours after a posting goes live measurably raises
 response rates, so the sweep is built around "what appeared since yesterday":
 
-  * runs the sources and queries in sweep_config.json (created with sensible
-    defaults on first run; edit it, or use the Daily sweep tab in the app)
+  * runs the sources and queries in settings.json, section "sweep" (created with
+    sensible defaults on first run; edit it, or use the Daily sweep tab in the app)
   * limited to ONE run per calendar day. A second call the same day is a
     no-op unless --force is given, so the scheduled task, the app's
     run-on-start option and a manual click can never hammer the job sites
@@ -32,11 +32,12 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from linkedin_jobs import (Job, Store, apply_saved_api_keys, cached_description, data_dir,
-                           weekly_prune)
+from linkedin_jobs import (SETTINGS_FILE, Job, Store, apply_saved_api_keys, cached_description,
+                           data_dir, data_section, save_data_section, settings_path, weekly_prune)
 
-CONFIG_PATH = data_dir() / "sweep_config.json"
-STATE_PATH = data_dir() / "sweep_state.json"
+# The searches and the last-run record are the "sweep" and "sweep_state" sections of
+# settings.json (sweep_config.json and sweep_state.json until 2026-12-08).
+CONFIG_PATH = settings_path()
 LOG_PATH = data_dir() / "sweep.log"
 DB_PATH = data_dir() / "robotics_jobs.db"
 TASK_NAME = "Jobsearch Assistant Daily Sweep"
@@ -77,7 +78,7 @@ DEFAULT_CONFIG = {
                  "keywords": ["robotik", "mechatronik", "autonom"]},
     "eures": {"countries": ["DE"], "field": "robotics"},
     # Adzuna in Europe, filtered by keep_adzuna_europe. Empty roles / fields =
-    # each country's defaults in its own language (eu_student_jobs.ADZUNA_EU_DEFAULTS).
+    # each country's defaults in its own language (job_sources.ADZUNA_EU_DEFAULTS).
     "adzuna_eu": {"countries": ["de"], "roles": [], "fields": "",
                   "where": "", "radius": 100, "days": 3},
     # searches shared by USAJOBS, Adzuna and MyCareersFuture
@@ -93,13 +94,10 @@ DEFAULT_CONFIG = {
 # --------------------------------------------------------------------------
 
 def load_config() -> dict:
-    if not CONFIG_PATH.exists():
+    cfg = data_section(SETTINGS_FILE, "sweep")
+    if not cfg:
         save_config(DEFAULT_CONFIG)
         return json.loads(json.dumps(DEFAULT_CONFIG))
-    try:
-        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    except ValueError:
-        cfg = {}
     merged = json.loads(json.dumps(DEFAULT_CONFIG))
     for k, v in cfg.items():
         if isinstance(v, dict) and isinstance(merged.get(k), dict):
@@ -110,18 +108,15 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    save_data_section(SETTINGS_FILE, "sweep", cfg)
 
 
 def load_state() -> dict:
-    try:
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    return data_section(SETTINGS_FILE, "sweep_state")
 
 
 def _save_state(state: dict) -> None:
-    STATE_PATH.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    save_data_section(SETTINGS_FILE, "sweep_state", state)
 
 
 def ran_today(state: dict | None = None) -> bool:
@@ -240,7 +235,7 @@ def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None 
                         fail("research", f"{source} '{kw}'", exc)
 
         if src.get("boards") and not stop.is_set():
-            from robotics_track import BOARDS, ATSBoards, _grad_keep
+            from job_sources import BOARDS, ATSBoards, _grad_keep
             fetcher = ATSBoards()
             kept: list[Job] = []
             for b in BOARDS:
@@ -258,7 +253,7 @@ def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None 
             log(f"[sweep] employer boards: {len(kept)} relevant roles")
 
         if src.get("eures") and not stop.is_set():
-            from eu_student_jobs import EuresProvider, is_student_suitable, matches_field
+            from job_sources import EuresProvider, is_student_suitable, matches_field
             ep = EuresProvider()
             field = cfg["eures"]["field"]
             for code in cfg["eures"]["countries"]:
@@ -306,8 +301,8 @@ def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None 
 def _sweep_adzuna_eu(cfg: dict, stop: threading.Event, log, keep, fail) -> None:
     if not cfg["sources"].get("adzuna_eu") or stop.is_set():
         return
-    from eu_student_jobs import ADZUNA_EU_DEFAULTS, keep_adzuna_europe
-    from us_asia_jobs import AdzunaProvider
+    from job_sources import ADZUNA_EU_DEFAULTS, keep_adzuna_europe
+    from job_sources import AdzunaProvider
     try:
         p = AdzunaProvider()
     except SystemExit:
@@ -331,19 +326,19 @@ def _sweep_adzuna_eu(cfg: dict, stop: threading.Event, log, keep, fail) -> None:
 
 
 def _sweep_us_asia(cfg: dict, stop: threading.Event, log, keep, fail) -> None:
-    """The US / Asia-Pacific sources, filtered like us_asia_jobs.py: robotics
+    """The US / Asia-Pacific sources, filtered like job_sources._keep: robotics
     and mechatronics roles without senior titles."""
     src = cfg["sources"]
     ua = cfg["us_asia"]
     fields = ua.get("fields") or ["robotics"]
     if not any(src.get(k) for k in ("us_asia_boards", "usajobs", "adzuna", "mcf")):
         return
-    from us_asia_jobs import (US_ASIA_BOARDS, AdzunaProvider, MyCareersFutureProvider,
+    from job_sources import (US_ASIA_BOARDS, AdzunaProvider, MyCareersFutureProvider,
                               USAJobsProvider, _keep)
     relevant = lambda jobs: [j for j in jobs if _keep(j, False)[0]]
 
     if src.get("us_asia_boards") and not stop.is_set():
-        from robotics_track import GRAD_MARKERS, ATSBoards
+        from job_sources import GRAD_MARKERS, ATSBoards
         fetcher = ATSBoards()
         kept: list[Job] = []
         for b in US_ASIA_BOARDS:
