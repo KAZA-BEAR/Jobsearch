@@ -253,7 +253,12 @@ DEFAULT_LOCAL_MODELS = os.environ.get("ATS_MODELS", "qwen3.5:4b")
 # letters needed padding (Gemma 4: none), it shortened "a ROS2 package and simulation"
 # to "a ROS2 package for simulation", and dropped the UAV object detection for a
 # computer-vision role. Gemma 4 stays.
-DEFAULT_WRITER = os.environ.get("ATS_WRITER", "gemma4:12b-it-qat")
+# Gemma 4 E4B replaced Gemma 4 12B on 2026-12-09 (one job, Agile Robots senior
+# robotics, same judge): writing took 40 s instead of 129 s, the fact-check removed
+# 2 sentences from each letter, and the E4B letter had fewer same-word sentence
+# starts (1 vs 5); the 12B letter claimed Gazebo for a role that does not list it.
+# Only one job was tested: go back to "gemma4:12b-it-qat" if letters get thinner.
+DEFAULT_WRITER = os.environ.get("ATS_WRITER", "gemma4:e4b")
 # The judge for callers that name no model. It was "" (the first model Ollama had
 # loaded), so a script that left `model` out ran the 12B writer as the judge too
 # (2026-11-05). An empty Judge field in the app still means "the first loaded model".
@@ -263,7 +268,7 @@ DEFAULT_MODEL = os.environ.get("ATS_MODEL") or DEFAULT_LOCAL_MODELS
 # model could not load.
 MODEL_CONTEXT = {"qwen3:4b-instruct-2507-q4_K_M": 6144, "llama3.2:3b": 6144,
                  "hf.co/prism-ml/Bonsai-27B-gguf:Q1_0": 6144, "qwen3.5:4b": 6144,
-                 "gemma4:12b-it-qat": 6144, "qwen3.5:9b": 6144}
+                 "gemma4:12b-it-qat": 6144, "qwen3.5:9b": 6144, "gemma4:e4b": 6144}
 DEFAULT_CONTEXT = 6144
 
 

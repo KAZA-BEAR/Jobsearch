@@ -147,7 +147,7 @@ Install Ollama and download these models with `ollama pull <model>`:
 | Role | Model | File |
 |---|---|---|
 | **Judge**: requirements, gap check, CV bullet edits, fact-check | `qwen3.5:4b` (Qwen3.5-4B) | ~3.3 GB |
-| **Letter writer**: cover letter and recruiter message | `gemma4:12b-it-qat` (Gemma 4 12B, QAT) | ~7.2 GB |
+| **Letter writer**: cover letter and recruiter message | `gemma4:e4b` (Gemma 4 E4B) | ~6.6 GB |
 | **Embeddings**: meaning-based requirement matching | `nomic-embed-text` (v1.5) | ~0.3 GB |
 
 The two jobs are split on purpose: the small judge models invented several letter
@@ -156,7 +156,7 @@ checks. The writer runs at a low temperature (0.1) so it sticks to the facts.
 
 ```bash
 ollama pull qwen3.5:4b
-ollama pull gemma4:12b-it-qat
+ollama pull gemma4:e4b
 ollama pull nomic-embed-text
 ```
 
@@ -178,10 +178,16 @@ Notes from testing on an RTX 3050 (6 GB, 32 GB RAM), Ollama 0.40:
   of it the writer's two drafts (about 110 s together) and the judge's checks. The first
   run after Ollama starts takes several minutes longer while both models load from
   disk. Each run's `run_log.txt` shows where the time went.
-- The writer (7.2 GB) does not fit on a 6 GB GPU, so part of it runs from system
+- The writer (6.6 GB) does not fit on a 6 GB GPU, so part of it runs from system
   memory; Ollama swaps it with the judge between steps (already included above).
+- `gemma4:e4b` became the writer on 2026-12-09 after one job (Agile Robots, senior
+  robotics) run with each writer, judge `qwen3.5:4b`: 40 s of writing instead of
+  129 s (whole run 166 s vs 269 s), the same fact-check result (2 sentences removed
+  from each letter) and a smoother letter (1 same-word sentence start vs 5). Only one
+  job was compared, so set **Letter writer** back to `gemma4:12b-it-qat` if letters
+  get thinner.
 - Writers compared on the same ten jobs (2026-11-08), judge `qwen3.5:4b`:
-  - `gemma4:12b-it-qat` (default): no sentence cut by the fact-check, no letter padded
+  - `gemma4:12b-it-qat` (default until 2026-12-09): no sentence cut by the fact-check, no letter padded
     from your profile, and it keeps the experience that fits each job; about 112 s of
     writing per job. Watch for small grammar slips ("building and tested").
   - `qwen3.5:9b`: about 40 s faster per job and smoother, but the fact-check cut 4 of
@@ -599,7 +605,7 @@ Generated CVs and letters go to `ats_outputs\` in the project folder instead (se
 | Variable | Purpose |
 |---|---|
 | `ATS_MODELS` | judge model, default `qwen3.5:4b` |
-| `ATS_WRITER` | letter-writer model(s), default `gemma4:12b-it-qat`; comma-separate several to draft in parallel |
+| `ATS_WRITER` | letter-writer model(s), default `gemma4:e4b`; comma-separate several to draft in parallel |
 | `ATS_BACKEND` | `ollama` (default), or `openai` for another OpenAI-compatible server (vLLM, llama.cpp, LM Studio) |
 | `ATS_BASE_URL` | model server, default `http://localhost:11434` (Ollama); with `openai`, the address ending in `/v1` |
 | `ATS_MODEL` | judge for scripts that name no model (default: `ATS_MODELS`'s judge); an empty **Judge model** field in Settings uses the first model Ollama has loaded |
