@@ -2550,6 +2550,8 @@ class App(tk.Tk):
         ("education", "Education", (
             ("degree", "Degree", "str"), ("institution", "Institution", "str"),
             ("location", "Location", "str"), ("start", "Start", "str"), ("end", "End", "str"),
+            # "Sep 2026": letters for jobs that need a finished degree say it
+            ("expected_end", "Expected end", "str"),
             ("status", "Status", "status"), ("coursework", "Coursework", "list"),
             ("research_interests", "Research interests", "list"), ("thesis", "Thesis", "str")),
          ("degree",)),

@@ -344,9 +344,10 @@ STYLED_PREAMBLE = r"""% Styled CV -- keeps the candidate's original visual templ
 \setlength{\emergencystretch}{2em}
 % no word is split across lines: parsers read "observa-" and "tion" as two words
 \hyphenpenalty=10000 \exhyphenpenalty=10000
-\definecolor{titleblue}{HTML}{00199e}
-\definecolor{subtitleblue}{HTML}{2ec1e0}
-\definecolor{darktext}{HTML}{222222}
+% all black (2026-12-09; were blue 00199e / 2ec1e0 and grey 222222 text)
+\definecolor{titleblue}{HTML}{000000}
+\definecolor{subtitleblue}{HTML}{000000}
+\definecolor{darktext}{HTML}{000000}
 \color{darktext}
 \linespread{0.95}
 \setlength{\parskip}{0.1em}
@@ -516,22 +517,17 @@ COVER_STYLED_MAIN = r"""% Styled cover letter -- based on the candidate's existi
 \usepackage[hidelinks]{hyperref}
 \usepackage{graphicx}
 \usepackage{fontawesome5}
-\usepackage{eso-pic}
 \usepackage{charter}
 
 \addtolength{\topmargin}{-0.5in}
 \addtolength{\textheight}{1.0in}
-\definecolor{gr}{RGB}{225,225,225}
 \setlength{\emergencystretch}{2em}
 
 \input{info}
 
 \begin{document}
 
-\AddToShipoutPictureBG{%
-\color{gr}
-\AtPageUpperLeft{\rule[-1.3in]{\paperwidth}{1.3in}}
-}
+% (the light-grey band behind the name was removed on 2026-12-09: black only)
 
 \begin{center}
 {\fontsize{28}{0}\selectfont \myname}

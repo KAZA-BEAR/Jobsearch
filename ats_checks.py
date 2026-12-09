@@ -442,9 +442,14 @@ def degree_warning(job_description: str, profile: dict) -> str:
     title = parse_header(job_description)["role"] or next(
         (l for l in body.splitlines() if l.strip()), "")
     what = "a doctoral position" if _DOCTORAL.search(title) else "this role"
+    # the letter states the date from "expected_end" (ats_pipeline._graduation_line)
+    finish = (f"the letter says you expect to finish in {e['expected_end']}"
+              if e.get("expected_end") else
+              "add your expected end date (Profile page, Education, \"Expected end\") so "
+              "the letter can say when you finish")
     return (f"{what} requires a master's degree (\"{m.group(0).strip()}\"), and your "
             f"{e['degree']} is still in progress - check whether they accept candidates "
-            "who graduate before the start date, and say when you expect to finish")
+            f"who graduate before the start date; {finish}")
 
 
 # What German level an ad demands. The BMW PhD ad asked for "Sehr gute Deutsch-

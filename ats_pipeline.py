@@ -615,6 +615,7 @@ def candidate_facts(profile: dict, requirements: list, meta: dict = None,
         if stems is not None:
             courses, interests = _matching(courses, stems), _matching(interests, stems)
         lines.append(f"Education: {ed['degree']}, {ed['institution']} ({ed['start']} - {ed['end']})"
+                     + (f"; expected to finish: {ed['expected_end']}" if ed.get("expected_end") else "")
                      + (f"; coursework: {', '.join(courses)}" if courses else "")
                      + (f"; research interests: {', '.join(interests)}" if interests else "")
                      + (f"; thesis: {ed['thesis']}" if ed.get("thesis") else ""))
@@ -1472,6 +1473,83 @@ def _top_up(letter: str, profile: dict, requirements: list, words: int = 150,
 # ("Additionally, during my tenure ..." as a paragraph's first words).
 _DANGLING = re.compile(r"^(additionally|also|furthermore|moreover|in addition|as well|"
                        r"for instance|for example),\s+(\w)", re.I)
+
+
+# Stock links at the start of any sentence: "Furthermore, I coordinated ..." reads as
+# generated text; the sentence says the same without it (Fraunhofer IPA, 2026-12-09).
+_STOCK_LINK = re.compile(r"^(?:furthermore|moreover|additionally|in addition|what is more),\s+"
+                         r"(\w)", re.I)
+
+
+def _plain_links(text: str, profile: dict) -> str:
+    """Drop stock links ("Furthermore,") and an employer the sentence before already
+    named: "At SOCO Engineers GmbH, I wrote ... I also automated workflows ... at
+    SOCO Engineers GmbH, reducing ..." said the employer twice in a row. Only removes
+    words; what each sentence claims stays the same."""
+    places = []
+    for e in profile.get("experience") or []:
+        org = (e.get("employer") or "").strip()
+        if org:
+            places.append(org)
+    places.sort(key=len, reverse=True)          # "Robotics Lab, TH Deggendorf" first
+
+    def named(sentence):
+        return {p for p in places if p.split(",")[0] in sentence}
+
+    out = []
+    for para in re.split(r"\n\s*\n", (text or "").strip()):
+        sents = [s for s in re.split(r"(?<=[.!?])\s+", para.strip()) if s]
+        prev: set = set()
+        for k, s in enumerate(sents):
+            s = _STOCK_LINK.sub(lambda m: m.group(1).upper(), s)
+            here = named(s)
+            for p in here & prev:
+                the = r"(?:the\s+)?"
+                lead = re.match(rf"(?:at|while at|during my time at)\s+{the}{re.escape(p)},\s+(?=I\b)",
+                                s, re.I)
+                if lead:
+                    s = "There, " + s[lead.end():]
+                else:
+                    s = re.sub(rf"\s+at\s+{the}{re.escape(p)}(?=[\s,.;])", "", s, count=1)
+            prev = here or prev
+            sents[k] = s
+        out.append(" ".join(sents))
+    return "\n\n".join(out)
+
+
+def _current_degree(profile: dict) -> dict:
+    """The degree in progress that has an expected end date, or {}."""
+    return next((e for e in profile.get("education") or []
+                 if e.get("expected_end") and (str(e.get("end", "")).lower() == "present"
+                                               or "progress" in str(e.get("status", "")).lower())),
+                {})
+
+
+def _graduation_line(letter: str, profile: dict, job_description: str) -> str:
+    """For a job that needs a finished degree, the letter says when the current one
+    ends: the report told the candidate to "say when you expect to finish" and the
+    letter never did (Fraunhofer IPA, 2026-12-09). Added after the sentence about
+    current studies, from the profile's "expected_end"; nothing when the profile has
+    no date or the letter already gives it."""
+    ed = _current_degree(profile)
+    if not ed or not checks.degree_warning(job_description, profile):
+        return letter
+    when = str(ed["expected_end"]).strip()
+    if when.lower() in (letter or "").lower():
+        return letter
+    short = ed["degree"].split()[0]              # "M.Eng"
+    line = f"I expect to complete my {short} in {when}."
+    paras = [p for p in re.split(r"\n\s*\n", (letter or "").strip()) if p.strip()]
+    for i, para in enumerate(paras):
+        sents = re.split(r"(?<=[.!?])\s+", para.strip())
+        for k, s in enumerate(sents):
+            if re.search(rf"\bpursu\w*|\bstudying\b|{re.escape(short)}", s, re.I):
+                sents.insert(k + 1, line)
+                paras[i] = " ".join(sents)
+                return "\n\n".join(paras)
+    if paras:
+        paras[0] = paras[0].rstrip() + " " + line
+    return "\n\n".join(paras)
 
 
 def factcheck(text: str, facts: str, call, log, profile: dict = None,
@@ -3342,6 +3420,8 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
             results["cleanup_removed"] = [
                 s for s in (x.strip() for x in re.split(r"(?<=[.!?])\s+", before_tidy or ""))
                 if s and not still_there(s)]
+            best = _plain_links(best, profile)
+            best = _graduation_line(best, profile, job_description)
             best = _frame_letter(best, profile, meta or checks.parse_header(job_description), log)
             # Checked again after the clean-up: it ran after the checks, and a BMW
             # letter came out as one paragraph with no opening ("I am eager to apply

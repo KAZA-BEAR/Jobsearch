@@ -360,6 +360,21 @@ def _word_rx(word: str):
     return re.compile(rf"\b{re.escape(word[:max(5, len(word) - 2)])}[a-z]{{0,5}}\b", re.I)
 
 
+def _near(line: str, patterns: list, slack: int = 3) -> bool:
+    """Every pattern matches within one short stretch of the line: at most `slack`
+    other words between them. Words scattered over a bullet are not the skill:
+    "Automated workflows in ANSYS ... reducing test downtime" proved "automated
+    testing" (Fraunhofer IPA, 2026-12-09)."""
+    if len(patterns) < 2:
+        return True
+    tokens = list(re.finditer(r"\S+", line))
+    hits = [{i for i, t in enumerate(tokens) if p.search(t.group(0))} for p in patterns]
+    if not all(hits):
+        return False
+    width = len(patterns) + slack
+    return any(all(any(abs(j - i) < width for j in h) for h in hits) for i in hits[0])
+
+
 def _stems(text: str) -> set:
     return {w.lower()[:5] for w in checks._WORD.findall(text)
             if w.lower() not in checks._STOP and w.lower() not in checks._HR_WORDS and len(w) >= 4}
@@ -412,8 +427,20 @@ def analyse_gaps(profile: dict, requirements: list, call, log,
         # Such a title match is kept below as "likely", for the candidate to judge.
         def says(label, line, w):
             return _word_rx(w).search(line if " @ " in label else f"{label} {line}")
+        # ... close together in a work or project bullet (skills, coursework and
+        # other list lines name each item apart, so there the words may be anywhere)
+        # In a bullet the skill's generic words count too: with "testing" set aside as
+        # generic, "automated" alone matched "Automated workflows in ANSYS ..." and
+        # proved "automated testing" (Fraunhofer IPA, 2026-12-09).
+        generic = [w.lower() for w in checks._WORD.findall(rest)
+                   if w.lower() in _GENERIC and w.lower() not in checks._STOP]
+
+        def close(label, line, pats):
+            prose = " @ " in label or label.startswith("Project")
+            return not prose or _near(line, pats + [_word_rx(w) for w in generic])
         literal = [f"{label}: {line}" for label, line in units
-                   if leftover and all(says(label, line, w) for w in leftover)]
+                   if leftover and all(says(label, line, w) for w in leftover)
+                   and close(label, line, [_word_rx(w) for w in leftover])]
         title_only = [f"{label}: {line}" for label, line in units if leftover and " @ " in label
                       and all(_word_rx(w).search(label.split(" @ ")[0]) for w in leftover)]
         if literal:
@@ -441,7 +468,15 @@ def analyse_gaps(profile: dict, requirements: list, call, log,
         alternatives = re.search(r"\bor\b|\boder\b|/|,", skill, re.I)
         partial = False
         if len(parts) >= 2 and not alternatives and lines:
-            full = [l for l in lines if all(any(p.search(l) for p in group) for group in parts)]
+            def near_parts(l):
+                label, _, line = l.partition(": ")
+                if not (" @ " in label or label.startswith("Project")):
+                    return True
+                # each part by its first pattern that the line contains
+                pats = [next((p for p in group if p.search(line)), group[0]) for group in parts]
+                return _near(line, pats)
+            full = [l for l in lines if all(any(p.search(l) for p in group) for group in parts)
+                    and near_parts(l)]
             partial = not full
             lines = full + [l for l in lines if l not in full]
         if not parts:
@@ -550,8 +585,24 @@ def _match_by_meaning(reqs: list, profile: dict, call, embed_url: str) -> list:
                 best = ("likely", line)
         if best[0] != "gap" and not _shares(f"{req['skill']} {' '.join(extra)}", best[1]):
             best = ("gap", "")
+        if best[0] == "have" and _scattered(req["skill"], best[1]):
+            best = ("likely", best[1])
         out.append(best)
     return out
+
+
+def _scattered(skill: str, line: str) -> bool:
+    """Every word of a multi-word skill is in a work or project line, but far apart:
+    the judge read the words, not the work. It said "yes" to "Automated workflows in
+    ANSYS ... reducing test downtime" for "automated testing" (Fraunhofer IPA,
+    2026-12-09), so such a match is shown as "? check" instead of proven."""
+    label = line.partition(": ")[0]
+    if not (" @ " in label or label.startswith("Project")):
+        return False
+    words = [w for w in checks._WORD.findall(skill) if w.lower() not in checks._STOP]
+    # a shorter stem than _word_rx: "testing" must find "test downtime"
+    pats = [re.compile(rf"\b{re.escape(w[:max(4, len(w) - 3)])}[a-z]*", re.I) for w in words]
+    return len(pats) >= 2 and all(p.search(line) for p in pats) and not _near(line, pats)
 
 
 def _shares(words_text: str, line: str) -> bool:
