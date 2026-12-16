@@ -311,10 +311,31 @@ _REQUIRED_CUE = re.compile(r"\b(mandatory|must|required|zwingend|erforderlich|vo
                            re.I)
 
 
+# "2+ years in product design, ideally in robotics": only what follows is a plus.
+_FOLLOWING_CUE = re.compile(r"ideally|preferabl|idealerweise", re.I)
+_SENTENCE_END = re.compile(r"(?<=[;!?])\s+|(?<=[a-zäöüß)]{2}\.)\s+(?=[A-ZÄÖÜ])")
+
+
+def _preferred_parts(line: str) -> list:
+    """The parts of one ad line that its own "a plus" / "ideally" wording covers. Some
+    boards send the whole section as one line, where a single "ideally" made every
+    requirement preferred: ROS and Python at Magazino, CAD at sewts (2026-12-16). A
+    part over 250 characters is such unsplit text, so there the model's answer stands."""
+    cue = _PREFERRED_CUE.search(line)
+    if cue and not line[:cue.start()].strip(" -*•") and len(line) <= 250:
+        return [line]                        # "Advantage: ROS; force control"
+    out = []
+    for part in _SENTENCE_END.split(line):
+        cue = _PREFERRED_CUE.search(part)
+        if cue and len(part) <= 250:
+            out.append(part[cue.start():] if _FOLLOWING_CUE.match(cue.group()) else part)
+    return out
+
+
 def preferred_lines(job_description: str) -> list:
-    """The lines of the ad's requirement sections that ask for something as a plus:
-    the line says so itself, or the heading above it does (and the line does not
-    say "mandatory" / "must")."""
+    """The parts of the ad's requirement sections that ask for something as a plus:
+    the sentence says so itself, or the heading above its line does (and the line does
+    not say "mandatory" / "must")."""
     out, heading_pref = [], False
     lines = requirement_sections(job_description).splitlines()
     for i, line in enumerate(lines):
@@ -324,8 +345,7 @@ def preferred_lines(job_description: str) -> list:
             continue
         if not line.strip() or _REQUIRED_CUE.search(line):
             continue
-        if heading_pref or _PREFERRED_CUE.search(line):
-            out.append(line)
+        out += [line] if heading_pref else _preferred_parts(line)
     return out
 
 
