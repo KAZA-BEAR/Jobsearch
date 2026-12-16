@@ -70,7 +70,7 @@ from job_sources import (
     SENIOR_MARKERS,
     EU_COUNTRY_NAMES,
 )
-from jobspy_provider import JobSpyProvider, DEFAULT_SITES, INDEED_COUNTRIES
+from job_sources import JobSpyProvider, DEFAULT_SITES, INDEED_COUNTRIES
 from employer_feeds import BAJobsucheProvider, OFFER_TYPES as BA_OFFER_TYPES
 from employer_feeds import (COMPANIES as PERSONIO_COMPANIES, PersonioCompany, PersonioFeeds,
                            slug_candidates as personio_slug_candidates)
@@ -83,7 +83,6 @@ import daily_sweep
 import fit_score
 import system_checks
 import ats_checks
-import skill_bank
 import skill_bank
 # board.country ("DE", "US", "JP", ...) -> jobspy's expected country_indeed spelling
 JOBSPY_COUNTRY_NAMES = {**EU_COUNTRY_NAMES, **US_ASIA_COUNTRY_NAMES}

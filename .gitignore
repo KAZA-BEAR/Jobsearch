@@ -41,4 +41,5 @@ sweep_config.json
 old_data_files/
 profile_backups/
 *.lock
+sweep.log
 *.tmp

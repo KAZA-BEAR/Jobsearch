@@ -23,7 +23,7 @@ Installed by `pip install -r requirements.txt`.
 
 ## Runtime: optional (JobSpy search engine)
 
-Installed by `python install_jobspy.py`. The Windows `.exe` bundles these packages too.
+Installed by `python job_sources.py install-jobspy`. The Windows `.exe` bundles these packages too.
 
 | Library | Version | License | Source |
 |---|---|---|---|

@@ -80,7 +80,7 @@ if defined NOJOBSPY (
     "%PY%" -c "import jobspy" >nul 2>&1
     if errorlevel 1 (
         echo        installing JobSpy ^(optional^) ...
-        "%PY%" jobspy_provider.py install >nul 2>&1
+        "%PY%" job_sources.py install-jobspy >nul 2>&1
         if errorlevel 1 echo  [!] JobSpy install failed - continuing without it.
     ) else (
         echo        JobSpy already installed
@@ -107,7 +107,7 @@ echo  [5/7] Import check ...
 REM Imports every module the .exe bundles, so a missing dependency or a
 REM broken import fails here in seconds instead of inside the built .exe.
 set "JOBSEARCH_DATA_DIR=%TEMP%\JobsearchAssistant-buildcheck"
-"%PY%" -c "import job_gui, daily_sweep, fit_score, linkedin_jobs, job_sources, jobspy_provider, employer_feeds, system_checks, ats_pipeline, ats_checks, ats_plan, ats_latex, skill_bank; from fit_score import load_default_scorer; assert load_default_scorer() is not None, 'profile.json missing or invalid'; print('       all modules import, profile.json OK')" || goto :fail
+"%PY%" -c "import job_gui, daily_sweep, fit_score, linkedin_jobs, job_sources, employer_feeds, system_checks, ats_pipeline, ats_checks, ats_plan, ats_latex, skill_bank; from fit_score import load_default_scorer; assert load_default_scorer() is not None, 'profile.json missing or invalid'; print('       all modules import, profile.json OK')" || goto :fail
 set "JOBSEARCH_DATA_DIR="
 
 REM ---- 6. Build ----------------------------------------------------------
@@ -121,6 +121,8 @@ if not exist "dist\JobsearchAssistant.exe" (
     echo  [X] PyInstaller finished but dist\JobsearchAssistant.exe was not produced.
     goto :fail
 )
+REM The work folder (~75 MB) is rebuilt from scratch every time (--clean)
+if exist "build" rmdir /s /q build
 for %%A in ("dist\JobsearchAssistant.exe") do set /a "SIZE_MB=%%~zA / 1048576"
 echo  [7/7] Built dist\JobsearchAssistant.exe  (!SIZE_MB! MB)
 echo.

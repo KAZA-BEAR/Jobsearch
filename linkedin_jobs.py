@@ -3,7 +3,7 @@
 linkedin_jobs.py — the shared job model, SQLite store and HTTP helpers that
 every source module builds on, plus export and stats for the stored jobs.
 
-LinkedIn and Indeed themselves are searched through JobSpy (jobspy_provider.py);
+LinkedIn and Indeed themselves are searched through JobSpy (job_sources.py);
 the paid LinkedIn APIs this module used to wrap have been removed.
 
 Usage:
@@ -230,7 +230,6 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.lock = threading.Lock()
         self.scorer = scorer
-        self.skipped_old = 0      # new postings refused by too_old_to_enter
         with self.lock:
             self.conn.executescript(SCHEMA)
             have = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
@@ -256,7 +255,6 @@ class Store:
                 known = self.conn.execute(
                     "SELECT 1 FROM jobs WHERE job_id = ?", (job.job_id,)).fetchone()
             if known is None:
-                self.skipped_old += 1
                 return False
         if self.scorer is not None:
             try:

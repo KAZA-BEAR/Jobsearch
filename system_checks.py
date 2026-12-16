@@ -202,7 +202,7 @@ def _api_jobspy():
     try:
         import jobspy  # noqa: F401
     except ImportError:
-        return WARN, "python-jobspy not installed (optional; run: python jobspy_provider.py install)"
+        return WARN, "python-jobspy not installed (optional; run: python job_sources.py install-jobspy)"
     except SystemExit as exc:
         return WARN, str(exc)
     from importlib.metadata import PackageNotFoundError, version

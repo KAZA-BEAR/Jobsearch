@@ -383,7 +383,6 @@ def default_profile_path() -> Path:
     the project), the one next to the code, and only then the copy bundled into
     the .exe. Inside the .exe "next to the code" IS the temporary bundle, so the
     old order always read the build-time copy and ignored the user's own file."""
-    from linkedin_jobs import data_dir
     candidates = []
     try:
         remembered = load_settings().get("profile_path")

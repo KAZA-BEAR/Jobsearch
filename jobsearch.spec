@@ -33,7 +33,7 @@ a = Analysis(
         'ats_pipeline',
         'ats_checks',
         'ats_plan',
-        'jobspy_provider',
+        'jobspy',               # imported only when a LinkedIn / Indeed search runs
         'employer_feeds',
         'fit_score',
         'daily_sweep',
@@ -64,7 +64,7 @@ a = Analysis(
     excludes=[
         # numpy/pandas/jobspy are NOT excluded: the "Web search (JobSpy)" tab
         # needs them bundled to work in the built .exe (adds ~150 MB — see
-        # `jobspy_provider.py install`, which build.bat runs into .venv before this
+        # `job_sources.py install-jobspy`, which build.bat runs into .venv before this
         # spec's Analysis step picks them up). Everything below genuinely
         # is never imported, so it's still trimmed.
         'matplotlib', 'scipy', 'PIL',

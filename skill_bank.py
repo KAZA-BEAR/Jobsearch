@@ -819,7 +819,7 @@ def write(bank: list[dict], used: int, total: int, out_dir: Path,
             if m["source"] == "profile":
                 w.writerow([m["skill"], m["category"], m["jobs"], m["share"], "yes", "profile",
                             m["where"], " | ".join(m["examples"])])
-    lines = [f"# Skill word bank", "",
+    lines = ["# Skill word bank", "",
              f"From the requirement sections of {used} of {total} job ads "
              f"({total - used} had no recognisable requirement section and were skipped).", ""]
     if gaps and gaps.get("jobs"):

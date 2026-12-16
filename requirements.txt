@@ -1,12 +1,12 @@
 requests>=2.31.0
-pypdf>=5.0  # doc_screen.py: reads PDFs for the Screen documents tab
+pypdf>=5.0  # ats_checks.py: reads PDFs for the Screen documents tab
 pyinstaller>=6.3.0
 # No AI SDK needed - Ollama's local API is called over
 # plain urllib (zero extra dependencies).
 
-# jobspy_provider.py (LinkedIn/Indeed/Glassdoor/ZipRecruiter fallback search)
+# python-jobspy (LinkedIn/Indeed/Glassdoor/ZipRecruiter fallback search)
 # is optional and NOT installed by `pip install -r requirements.txt`, because
 # python-jobspy pins numpy==1.26.3 on PyPI, which has no prebuilt wheel on
 # many setups (Python 3.13+, or Linux without a C compiler) and fails to
 # build from source. Install it separately with:
-#   python jobspy_provider.py install
+#   python job_sources.py install-jobspy

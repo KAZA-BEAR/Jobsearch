@@ -37,7 +37,6 @@ from pathlib import Path
 import ats_checks as checks
 import ats_latex as latex
 import ats_plan as planning
-import ats_plan as prompts
 from ats_latex import get_region
 
 # "ollama" (its own API), or "openai" for any other OpenAI-compatible server
@@ -131,7 +130,7 @@ def _call_ollama(prompt, model, max_tokens, timeout, base_url,
     payload = {
         "model": model,
         "stream": False,
-        "messages": [{"role": "system", "content": prompts.SYSTEM},
+        "messages": [{"role": "system", "content": planning.SYSTEM},
                      {"role": "user", "content": prompt}],
         "options": {"num_ctx": MODEL_CONTEXT.get(model, DEFAULT_CONTEXT),
                     "num_predict": max_tokens, "temperature": temperature},
@@ -188,7 +187,7 @@ def _call_openai_compatible(prompt, model, max_tokens, api_key, timeout, base_ur
         "max_tokens": max_tokens,
         "temperature": temperature,
         "stream": False,
-        "messages": [{"role": "system", "content": prompts.SYSTEM},
+        "messages": [{"role": "system", "content": planning.SYSTEM},
                      {"role": "user", "content": prompt}],
     }
     if schema:
@@ -524,10 +523,10 @@ def tailor_experience(profile, job_description, plan, lang, call, forbidden, log
             for attempt in (1, 2):
                 log(f"Rewording a {name} bullet ({', '.join(keep + [a for _o, a in pairs])}), "
                     f"attempt {attempt}...")
-                raw = _preclean(call(prompts.bullet_prompt(bullet, pairs, keep, tense, lang,
+                raw = _preclean(call(planning.bullet_prompt(bullet, pairs, keep, tense, lang,
                                                            problems or None),
-                                     max_tokens=200, schema=prompts.BULLET_SCHEMA))
-                new, claimed = prompts.parse_bullet(raw)
+                                     max_tokens=200, schema=planning.BULLET_SCHEMA))
+                new, claimed = planning.parse_bullet(raw)
                 problems = checks.edit_problems(bullet, new, pairs, foreign, lang, keep)
                 absent = [k for k in claimed if k.lower() not in new.lower()]
                 if absent:
@@ -899,12 +898,12 @@ def _parse_cited(raw: str) -> list:
 
 
 def _entails(sentence: str, support: list, call) -> bool:
-    """One sentence against the few facts it draws on (see prompts.ENTAIL)."""
+    """One sentence against the few facts it draws on (see planning.ENTAIL)."""
     if not support:
         return False
     try:
-        raw = call(prompts.entail_prompt(support, sentence), max_tokens=200,
-                   schema=prompts.ENTAIL_SCHEMA, temperature=0)
+        raw = call(planning.entail_prompt(support, sentence), max_tokens=200,
+                   schema=planning.ENTAIL_SCHEMA, temperature=0)
         return bool(json.loads(raw).get("supported"))
     except (PipelineError, ValueError, AttributeError):
         return False
@@ -1572,8 +1571,8 @@ def factcheck(text: str, facts: str, call, log, profile: dict = None,
     flagged = None
     for limit in (3000, 5000):
         try:
-            raw = call(prompts.factcheck_prompt(facts, text), max_tokens=limit,
-                       schema=prompts.FACTCHECK_SCHEMA, temperature=0)
+            raw = call(planning.factcheck_prompt(facts, text), max_tokens=limit,
+                       schema=planning.FACTCHECK_SCHEMA, temperature=0)
             flagged = json.loads(raw).get("unsupported", [])
             break
         except (PipelineError, ValueError, AttributeError) as exc:
@@ -1600,8 +1599,8 @@ def factcheck(text: str, facts: str, call, log, profile: dict = None,
         ok = False
         if support:
             try:
-                raw = call(prompts.entail_prompt(support, sentence), max_tokens=200,
-                           schema=prompts.ENTAIL_SCHEMA, temperature=0)
+                raw = call(planning.entail_prompt(support, sentence), max_tokens=200,
+                           schema=planning.ENTAIL_SCHEMA, temperature=0)
                 ok = bool(json.loads(raw).get("supported"))
             except (PipelineError, ValueError, AttributeError):
                 ok = False          # no usable answer: the first verdict stands
@@ -1792,7 +1791,7 @@ def _complete_recruiter(text: str, profile: dict, requirements: list, role: str 
     for s in (x for x in re.split(r"(?<=[.!?])\s+", text.strip()) if x.strip()):
         # "I built X at the Robotics Lab What does the team do?" - a statement run
         # into the question: two sentences (Fraunhofer, 2026-10-11)
-        q = prompts._just_question(s)
+        q = planning._just_question(s)
         if q != s:
             parts += [s[:len(s) - len(q)].rstrip() + ".", q]
         else:
@@ -2820,7 +2819,7 @@ def _true_role(text: str, role: str) -> str:
     (one or two letters off) are put back."""
     # gender tags stay in the ad, not in prose: "the Werkstudent (m/w/d) Embedded
     # Software at Hoffmann SE" (recruiter message, 2026-11-18)
-    text = re.sub(r"\s*\((?:[mwfdx]\s*/\s*){2,3}[mwfdx]\)|\s*\((?:all genders|gn\*?)\)", "",
+    text = re.sub(_GENDER_TAG, "",
                   text or "", flags=re.I)
     # Ad-title decoration is not part of the job's name (sewts, 2026-11-29): "...
     # Hardware Grasshopper wanted position", "Physical AI Padawan Wanted -- Robotics
@@ -2947,7 +2946,7 @@ def _opening_paragraph(profile: dict, meta: dict) -> str:
     openings: "This letter is...", "I am an aspiring...", "Currently, I am..."."""
     role, company = meta.get("role"), meta.get("company")
     # "(m/f/d)" belongs in the ad, not in the candidate's sentence
-    role = re.sub(r"\s*\((?:[mwfdx]\s*/\s*){2,3}[mwfdx]\)|\s*\((?:all genders|gn\*?)\)", "",
+    role = re.sub(_GENDER_TAG, "",
                   role or "", flags=re.I).strip()
     position = f"the {role} position" if role else "the advertised position"
     summary = re.split(r"(?<=[.!?])\s+", profile.get("profile_summary", "").strip())
@@ -3289,11 +3288,11 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
     # the cache, and took 100-115 s instead of ~20 s (2026-10-11).
     for field, make, check, schema in (
             ("recruiter_message",
-             lambda: prompts.recruiter_only_prompt(profile, brief, lang, recruiter,
+             lambda: planning.recruiter_only_prompt(profile, brief, lang, recruiter,
                                                    facts=numbered),
-             checks.recruiter_problems, prompts.RECRUITER_SCHEMA),
+             checks.recruiter_problems, planning.RECRUITER_SCHEMA),
             ("cover_letter",
-             lambda: prompts.cover_only_prompt(profile, brief, lang, gaps, numbered),
+             lambda: planning.cover_only_prompt(profile, brief, lang, gaps, numbered),
              checks.letter_problems, None)):
         best, best_problems, drafts, built = None, [], [], False
         cite_removed = []
@@ -3302,7 +3301,7 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
             log(f"Writing the {field.replace('_', ' ')} (attempt {attempt})...")
             raw = _preclean(write(make(), max_tokens=1200, schema=schema, logprobs=True))
             drafts.append(last_logprobs())
-            text = prompts.join_recruiter(raw) if schema else raw
+            text = planning.join_recruiter(raw) if schema else raw
             text, cut_here = uncite(field, text)
             problems = check(text) + checks.gap_claims(text, forbidden)
             # The free repairs before a second draft: in every run of 2026-10-11 the
@@ -3345,7 +3344,7 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
             text = _preclean(write(make() + f"\n\nDo NOT write these unsupported claims: {avoid}",
                                   max_tokens=1200, schema=schema, logprobs=True))
             drafts.append(last_logprobs())
-            text = prompts.join_recruiter(text) if schema else text
+            text = planning.join_recruiter(text) if schema else text
             text, cut2 = uncite(field, text)
             removed_all += [f"{field.replace('_', ' ')} (rewrite, citation check): {r}" for r in cut2]
             try:
@@ -3525,7 +3524,7 @@ def _style_pass(text, drafts, facts, call, log, profile, forbidden, known, check
     predictable = [s for s, lp in flat if 2.718281828 ** (-sum(lp) / len(lp)) < 2.5]
     log(f"Revising the cover letter's wording (predictability {before['score']}/100, "
         f"{len(problems)} style note(s))...")
-    raw = _preclean((write or call)(prompts.style_fix_prompt(text, problems or ["read less predictable"],
+    raw = _preclean((write or call)(planning.style_fix_prompt(text, problems or ["read less predictable"],
                                                              predictable), max_tokens=1200, logprobs=True))
     drafts.append(last_logprobs())
     try:
@@ -3555,7 +3554,7 @@ def build_report(pkg: dict, region) -> str:
          "",
          f"**Candidate:** {m['candidate']}  ",
          f"**Region profile:** {region.label} ({region.code})  ",
-         f"**Document language:** {prompts.LANGUAGE_NAMES.get(pkg['lang'], 'English')}  ",
+         f"**Document language:** {planning.LANGUAGE_NAMES.get(pkg['lang'], 'English')}  ",
          f"**Generated:** {m['date']}",
          "",
          "## Keyword fit",
@@ -3794,8 +3793,8 @@ def prepare(job_description: str, region_code: str, profile_path: Path = None,
     kw["hard"] = hard
 
     log(f"Region: {region.label}")
-    log(f"Document language: {prompts.LANGUAGE_NAMES[lang]}"
-        + (f" (job ad is {prompts.LANGUAGE_NAMES.get(jd_lang, jd_lang)}; profile German level "
+    log(f"Document language: {planning.LANGUAGE_NAMES[lang]}"
+        + (f" (job ad is {planning.LANGUAGE_NAMES.get(jd_lang, jd_lang)}; profile German level "
            "is below B2)" if jd_lang != lang else ""))
     log(f"Backend: {backend} @ {base_url or DEFAULT_BASE_URL}")
 
@@ -3840,10 +3839,10 @@ class _RunLog:
     spent per model and per step could not be measured (2026-10-11). Time spent
     waiting for the plan review is not counted."""
 
-    _STEPS = ((prompts.REQUIREMENTS_SCHEMA, "requirements"), (prompts.IDENTITY_SCHEMA, "job title"),
-              (prompts.EVIDENCE_SCHEMA, "evidence"), (prompts.EXPAND_SCHEMA, "requirement terms"),
-              (prompts.VERIFY_SCHEMA, "requirement check"), (prompts.FACTCHECK_SCHEMA, "letter fact-check"),
-              (prompts.ENTAIL_SCHEMA, "sentence check"), (prompts.RECRUITER_SCHEMA, "recruiter draft"))
+    _STEPS = ((planning.REQUIREMENTS_SCHEMA, "requirements"), (planning.IDENTITY_SCHEMA, "job title"),
+              (planning.EVIDENCE_SCHEMA, "evidence"), (planning.EXPAND_SCHEMA, "requirement terms"),
+              (planning.VERIFY_SCHEMA, "requirement check"), (planning.FACTCHECK_SCHEMA, "letter fact-check"),
+              (planning.ENTAIL_SCHEMA, "sentence check"), (planning.RECRUITER_SCHEMA, "recruiter draft"))
 
     def __init__(self, log):
         self._log, self.start, self.paused = log, time.monotonic(), 0.0

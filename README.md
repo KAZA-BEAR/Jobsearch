@@ -135,7 +135,7 @@ Optional LinkedIn/Indeed search (`python-jobspy` pins an old numpy that often fa
 build, so it has its own installer):
 
 ```bash
-python jobspy_provider.py install
+python job_sources.py install-jobspy
 ```
 
 ---
@@ -419,7 +419,7 @@ python daily_sweep.py --force              # ignore the once-per-day limit
 python daily_sweep.py --install 08:00      # register a daily Windows task
 python daily_sweep.py --uninstall
 
-python jobspy_provider.py search "robotics engineer" --location Berlin --pages 2
+python job_sources.py search-jobspy "robotics engineer" --location Berlin --pages 2
 python linkedin_jobs.py export jobs.csv
 python skill_bank.py --out .               # skill word bank from the ads' requirement sections
 ```
@@ -631,9 +631,8 @@ Generated CVs and letters go to `ats_outputs\` in the project folder instead (se
 | `skill_bank.py` | skill word bank from the requirement sections of the saved ads, and your profile's words with their synonyms (Profile page) |
 | `system_checks.py` | the health checks (Settings): API, Ollama, hardware and pipeline |
 | `linkedin_jobs.py` | job model, SQLite store, shared HTTP helpers, LinkedIn APIs |
-| `job_sources.py` | EURES and student-job classification, PhD positions (EURES doctoral filter), employer ATS boards, US / Asia-Pacific sources |
+| `job_sources.py` | EURES and student-job classification, PhD positions (EURES doctoral filter), employer ATS boards, US / Asia-Pacific sources, optional LinkedIn/Indeed engine (`python job_sources.py install-jobspy` installs it) |
 | `employer_feeds.py` | Arbeitsagentur, Personio, Workday, research institutes; newly hiring companies; open-ended discovery (Common Crawl job boards, career-page detector, Wikidata, YC, HN) |
-| `jobspy_provider.py` | optional LinkedIn/Indeed engine (`python jobspy_provider.py install` installs it) |
 | `build.bat`, `jobsearch.spec` | Windows build |
 
 ---
@@ -721,9 +720,9 @@ placeholder profile such as the example above instead of your real one.
   the judge, the writer and a full CV + letter on a sample job.
 - **Report wording**: "bullet(s) reworded" only counts bullets that actually changed.
 - **Leaner code**: the standalone command-line tools of seven provider modules were
-  removed, and small modules were combined (24 scripts → 17): the Arbeitsagentur,
+  removed, and small modules were combined (24 scripts → 12): the Arbeitsagentur,
   Personio, Workday and research feeds are in `employer_feeds.py`, the JobSpy installer
-  is `python jobspy_provider.py install`, the per-market CV rules are in `ats_latex.py`,
+  is `python job_sources.py install-jobspy`, the per-market CV rules are in `ats_latex.py`,
   the embedding matcher in `ats_plan.py` and the suggested keywords in `fit_score.py`.
   The app and the documented commands are unchanged.
 
