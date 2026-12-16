@@ -101,6 +101,8 @@ def validate_profile(profile: dict) -> tuple[list, list]:
 # ------------------------------------------------- 2. the job as structured data
 
 def _norm(text: str) -> str:
+    # markdown escapes: the ad has "Deutsch\- und Englischkenntnisse", the quote "Deutsch- und"
+    text = re.sub(r"\\([-+#*_.&()/])", r"\1", text)
     return re.sub(r"[\s ]+", " ", text.lower()).strip(" .,;:\"'()")
 
 
@@ -115,6 +117,7 @@ def extract_requirements(job_description: str, call, log) -> list:
         log(f"Could not read the job requirements ({exc}); using keyword matching only.")
         return []
     hay = _norm(job_description)
+    lines = [_norm(l) for l in ad.splitlines()]
     kept, dropped, degree, seen = [], [], [], set()
     for it in items:
         skill = str(it.get("skill", "")).strip()
@@ -127,7 +130,10 @@ def extract_requirements(job_description: str, call, log) -> list:
             continue
         if not quote or not _quoted(quote, hay):
             dropped.append(skill)
-        elif _DEGREE_LINE.search(_sentence_of(quote, hay)):
+        # its own line first: read across line breaks, "Master's degree in Robotics" on the
+        # line above dropped Franka's "Vision-Language-Action models" (2026-12-16)
+        elif _DEGREE_LINE.search(_sentence_of(
+                quote, next((l for l in lines if _quoted(quote, l)), hay))):
             degree.append(skill)    # the prompt forbids these; Bonsai listed them anyway
         else:
             kept.append({"skill": skill, "quote": quote,
@@ -1275,14 +1281,15 @@ e.g. "physical human-robot interaction", "robot hardware".
 When the ad asks for knowledge in "at least one" of several areas, give each area as
 an item, all with the same priority.
 No soft skills, benefits or company descriptions, and no degree or field of study:
-"You are studying mechanical engineering, mechatronics or computer science" gives
-NO items.
+"You are studying mechanical engineering, mechatronics or computer science" and
+"a student with roots in computer science or informatics" give NO items.
 
 JOB AD:
 {ad}
 
 Reminder: every "skill" is an ENGLISH name ("mapping algorithms", not
-"Kartierungsalgorithmen"); only "quote" stays in the ad's language."""
+"Kartierungsalgorithmen"); only "quote" stays in the ad's language. Leave out soft skills
+(independent work, teamwork, negotiation), travel and fields of study."""
 # (Qwen3.5-4B gave German names for German ads when the rule stood only above the
 # ad - "Kartierungsalgorithmen", "Robotik" - and the letter then said "I am keen to
 # learn Kartierungsalgorithmen", 2026-11-05.)

@@ -140,6 +140,13 @@ def _call_ollama(prompt, model, max_tokens, timeout, base_url,
     }
     if schema:
         payload["format"] = schema
+    if temperature == 0:
+        # Judgements copy quotes and repeat words, and qwen3.5 ships with
+        # presence_penalty 1.5, which punishes every repeated token even at
+        # temperature 0: "PC-Kenntnes" for "PC-Kenntnisse", "C und C++" for "Python, C
+        # und C++", so the quote check dropped them. Answers also sat so close to a tie
+        # that Ollama's new batch size alone cut Hoffmann from 8 to 3 (2026-12-16).
+        payload["options"]["presence_penalty"] = 0
     if logprobs:
         payload["logprobs"] = True
     # Reasoning models ignore /no_think (Bonsai 27B spent every token thinking and
