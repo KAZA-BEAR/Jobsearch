@@ -67,6 +67,7 @@ TEXT = {
         "education": "Education", "certifications": "Certifications",
         "languages": "Languages", "profile": "Personal Profile",
         "work": "Work Experience", "dob": "Date of Birth",
+        "target": "Target role",
         "greeting": "Dear", "generic_recipient": "Hiring Manager",
         "generic_greeting": "Dear Hiring Manager", "closer": "Kind regards,",
     },
@@ -76,6 +77,7 @@ TEXT = {
         "education": "Ausbildung", "certifications": "Zertifikate",
         "languages": "Sprachen", "profile": "Profil",
         "work": "Berufserfahrung", "dob": "Geburtsdatum",
+        "target": "Zielposition",
         "greeting": "Sehr geehrte/r", "generic_recipient": "Personalabteilung",
         # German letters close without a comma.
         "generic_greeting": "Sehr geehrte Damen und Herren", "closer": "Mit freundlichen Grüßen",
@@ -252,6 +254,20 @@ def contact_icons(p: dict, sep: str = r"\quad ") -> str:
     return sep.join(_ICONS[k] + r"\enspace " + _contact_link(k, v) for k, v in contact(p))
 
 
+_GENDER_TAG = re.compile(r"\s*\((?:(?:[mwfdx]|div\.?)\s*/\s*){2,3}(?:[mwfdx]|div\.?)\)"
+                         r"|\s*\((?:all genders|gn\*?)\)", re.I)
+
+
+def target_role(pkg) -> str:
+    """The ad's job title for the line under the name, without "(m/w/d)", "wanted"
+    or a trailing "| Munich". It is printed behind a "Target role:" label, so it
+    never reads as a title the candidate already holds. "" when the ad gave none."""
+    role = _GENDER_TAG.sub(" ", (pkg.get("meta") or {}).get("role") or "")
+    role = re.split(r"\s\|\s(?![^(]*\))", role)[0]      # not the "|" inside "(C++ | CAN)"
+    role = re.sub(r"\bwanted\b", " ", role, flags=re.I)
+    return " ".join(role.split()).strip(" -–—,:")
+
+
 def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
     t = _t(lang)
     p = profile["personal"]
@@ -261,6 +277,9 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
 
     a(r"\begin{center}")
     a(r"{\LARGE \textbf{" + esc(p["name"]) + r"}}\\[0.35em]")
+    role = target_role(pkg)
+    if role:
+        a(f"{t['target']}: " + esc(role) + r"\\[0.2em]")
     details = [text for _kind, text in contact(p)]
     if region.dob and p.get("date_of_birth"):
         details.append(f"{t['dob']}: " + p["date_of_birth"])
@@ -338,7 +357,6 @@ STYLED_PREAMBLE = r"""% Styled CV -- keeps the candidate's original visual templ
 \usepackage{enumitem}
 \usepackage{parskip}
 \usepackage{graphicx}
-\usepackage{wrapfig}
 \usepackage{fontawesome5}
 \usepackage[hidelinks]{hyperref}
 \setlength{\emergencystretch}{2em}
@@ -369,20 +387,33 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
     out = [fill(STYLED_PREAMBLE, iconmap=ICON_TEXT_MAP)]
     a = out.append
 
-    if region.photo and has_photo:
-        a(r"\begin{wrapfigure}{r}{0.5cm}")
-        a(r"\hspace*{-2.5cm}\includegraphics[width=2.5cm]{profile_pic}")
-        a(r"\end{wrapfigure}")
+    photo = region.photo and has_photo
+    if photo:
+        # name and target role beside the photo, the contact line below both: as a
+        # wrapfigure the photo covered the end of the contact line (2026-12-16)
+        a(r"\noindent\begin{minipage}[b]{\dimexpr\linewidth-3cm}\raggedright")
     a(r"{\Huge \textbf{\textcolor{titleblue}{" + esc(p["name"]) + r"}}}")
+    a("")
+    role = target_role(pkg)
+    if role:
+        a(r"{\large " + f"{t['target']}: " + esc(role) + r"\par}")
+    if photo:
+        a(r"\end{minipage}\hfill\includegraphics[width=2.5cm]{profile_pic}")
+        a("")
     a(r"\vspace{0.5em}")
     a("")
     # the same icons, values and order as the styled cover letter
     # one line across the text width, like the styled letter (at full size with
     # fixed gaps it ran 28pt past the right margin)
-    a(r"\makebox[\linewidth][s]{\small " + contact_icons(p, r"\hfill ") + "}"
-      + (r" \\" if region.dob and p.get("date_of_birth") else ""))
+    a(r"\makebox[\linewidth][s]{\small " + contact_icons(p, r"\hfill ") + "}")
+    extra = []
     if region.dob and p.get("date_of_birth"):
-        a(f"{t['dob']}: " + esc(p["date_of_birth"]))
+        extra.append(f"{t['dob']}: " + p["date_of_birth"])
+    if region.nationality and p.get("work_authorisation"):
+        extra.append(p["work_authorisation"])
+    for line in extra:
+        a("")
+        a(r"{\small " + esc(line) + r"\par}")
     a("")
     a(r"\rule{\linewidth}{0.4pt}")
 
@@ -658,14 +689,15 @@ REGIONS = {
     ),
     "DE": Region(
         code="DE", label="Germany / DACH", doc_name="Lebenslauf (CV)",
-        photo=True, dob=True, nationality=True,
+        # no date of birth since 2026-12-16: recruiters there do not need it
+        photo=True, dob=False, nationality=True,
         max_pages="2 pages maximum, strictly reverse-chronological",
         date_format="MM/YYYY or Mon YYYY",
         spelling="British English (or German if the job ad is German)",
         rules=[
             "Reverse-chronological order is mandatory; no functional/skills-first layouts.",
             "Account for all periods; do not hide gaps.",
-            "Photo, date of birth and place of residence are conventional and accepted here.",
+            "A photo and the place of residence are conventional; leave out the date of birth.",
             "Include German language level explicitly - German employers screen on it.",
             "Write in the OUTPUT LANGUAGE stated below. Never switch language on your own: "
             "a German CV implies German fluency the candidate may not have.",
