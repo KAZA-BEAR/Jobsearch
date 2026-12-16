@@ -138,8 +138,18 @@ def _address(name: str, lang: str) -> str:
 
 def languages_line(profile) -> str:
     """Languages always come from profile.json, the ground truth, never from
-    the model (which tends to echo the prompt's '@ ... | ...' format)."""
-    return ", ".join(f"{l['language']} ({l['level']})" for l in profile.get("languages", []))
+    the model (which tends to echo the prompt's '@ ... | ...' format). Best foreign
+    language first, native ones last: "English (C1), German (A2), Urdu (Native)"."""
+    def rank(l):
+        level = str(l["level"]).strip().lower()
+        if level in ("native", "mother tongue", "muttersprache"):
+            return 99
+        return next((n for n, words in enumerate((
+            ("c2",), ("c1", "fluent", "advanced"), ("b2", "upper intermediate"),
+            ("b1", "intermediate"), ("a2", "elementary"), ("a1", "beginner", "basic")))
+            if level in words), 50)
+    return ", ".join(f"{l['language']} ({l['level']})"
+                     for l in sorted(profile.get("languages", []), key=rank))
 
 
 # --------------------------------------------------------------------------- parsing
@@ -187,6 +197,55 @@ def _headline(e):
     return " | ".join(bits)
 
 
+_MONTH = re.compile(r"\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+                    r"(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)\b\.?")
+
+
+def _dates(e, key: str, profile) -> str:
+    """One date style ("Sept 2018", "July 2023" -> "Sep 2018", "Jul 2023"), and the
+    expected end of a degree still running: "May 2025 - Mar 2027 (expected)"."""
+    dates = e["dates"]
+    if key == "education" and dates.endswith("Present"):
+        end = next((d.get("expected_end") for d in profile.get("education") or []
+                    if d.get("degree") == e["title"]), "")
+        if end:
+            dates = dates[:-len("Present")] + f"{end} (expected)"
+    return _MONTH.sub(r"\1", dates)
+
+
+def _skills_block(a, skills):
+    """Skill rows, left-aligned. Tool names are never hyphenated ("Solid-works"); the
+    setting must hold where the paragraph ends, so it wraps the whole block. No line
+    break after the last row: it left an empty line above the next section."""
+    a(r"\begingroup\raggedright\hyphenpenalty=10000\exhyphenpenalty=10000")
+    a(" \\\\\n".join((r"\textbf{" + esc(label) + ":} " if label else "") + esc(items)
+                    for label, items in skills))
+    a(r"\par\endgroup")
+
+
+def _entry_block(a, e, first_line: str, gap: str):
+    """One job, project or degree. The minipage keeps it on one page (a project's
+    first bullet stood on page 1 and the rest on page 2, 2026-12-16); a very long
+    entry may still break."""
+    keep = len(e["bullets"]) <= 10
+    if keep:
+        a(r"\noindent\begin{minipage}{\linewidth}")
+    head = _headline(e)
+    a(first_line + (r" \\" if head else ""))
+    if head:
+        a(r"\textit{" + esc(head) + r"}")
+    if e["bullets"]:
+        a(r"\begin{itemize}")
+        for b in e["bullets"]:
+            a(r"  \item " + esc(b))
+        a(r"\end{itemize}")
+    if keep:
+        a(r"\end{minipage}")
+    a("")
+    a(r"\vspace{" + gap + "}")
+    a("")
+
+
 # ----------------------------------------------------------------------- ATS CV
 
 ATS_PREAMBLE = r"""% ATS-optimised CV -- single column, no tables, no images, no icons.
@@ -205,6 +264,9 @@ ATS_PREAMBLE = r"""% ATS-optimised CV -- single column, no tables, no images, no
 \usepackage{microtype}
 \DisableLigatures{encoding = *, family = *}
 \usepackage{enumitem}
+% no word is split across lines: parsers read "Manufac-" and "turing" as two words
+\setlength{\emergencystretch}{2em}
+\hyphenpenalty=10000 \exhyphenpenalty=10000
 \usepackage{titlesec}
 \usepackage{parskip}
 \usepackage[hidelinks]{hyperref}
@@ -279,13 +341,13 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
     a(r"{\LARGE \textbf{" + esc(p["name"]) + r"}}\\[0.35em]")
     role = target_role(pkg)
     if role:
-        a(f"{t['target']}: " + esc(role) + r"\\[0.2em]")
+        a(r"{\large " + f"{t['target']}: " + esc(role) + r"}\\[0.35em]")
     details = [text for _kind, text in contact(p)]
     if region.dob and p.get("date_of_birth"):
         details.append(f"{t['dob']}: " + p["date_of_birth"])
-    if region.nationality and p.get("work_authorisation"):
-        details.append(p["work_authorisation"])
     a(r" \textbar\ ".join(esc(c) for c in details))
+    if region.nationality and p.get("work_authorisation"):      # its own line: recruiters look for it
+        a(r"\\ " + esc(p["work_authorisation"]))
     a(r"\end{center}")
     a("")
 
@@ -297,10 +359,7 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
     skills = parse_skills(r.get("skills", ""))
     if skills:
         a(r"\section*{" + t["skills"] + "}")
-        a(r"\begingroup\hyphenpenalty=10000\exhyphenpenalty=10000")   # no "Solid-works"
-        for label, items in skills:
-            a((r"\textbf{" + esc(label) + ":} " if label else "") + esc(items) + r" \\")
-        a(r"\par\endgroup")
+        _skills_block(a, skills)
         a("")
 
     for key in ("experience", "projects", "education"):
@@ -309,16 +368,8 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
             continue
         a(r"\section*{" + t[key] + "}")
         for e in entries:
-            a(r"\textbf{" + esc(e["title"]) + r"} \hfill " + esc(e["dates"]) + r" \\")
-            head = _headline(e)
-            if head:
-                a(r"\textit{" + esc(head) + r"}")
-            if e["bullets"]:
-                a(r"\begin{itemize}")
-                for b in e["bullets"]:
-                    a(r"  \item " + esc(b))
-                a(r"\end{itemize}")
-            a(r"\vspace{0.4em}")
+            _entry_block(a, e, r"\textbf{" + esc(e["title"]) + r"} \hfill "
+                         + esc(_dates(e, key, profile)), "0.4em")
         a("")
 
     if (r.get("certifications") or "").strip():
@@ -426,12 +477,7 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
     skills = parse_skills(r.get("skills", ""))
     if skills:
         a(r"\section*{" + t["skills"] + "}")
-        # tool names are never hyphenated ("Solid-works" split across lines); the
-        # setting must hold where the paragraph ends, so it wraps the whole block
-        a(r"\begingroup\hyphenpenalty=10000\exhyphenpenalty=10000")
-        for label, items in skills:
-            a((r"\textbf{" + esc(label) + ":} " if label else "") + esc(items) + r" \\")
-        a(r"\par\endgroup")
+        _skills_block(a, skills)
         a(r"\rule{\linewidth}{0.4pt}")
 
     for heading, key in ((t["work"], "experience"),
@@ -442,16 +488,8 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
             continue
         a(r"\section*{" + heading + "}")
         for e in entries:
-            a(r"\blueitem{" + esc(e["dates"]) + ": " + esc(e["title"]) + r"} \\")
-            head = _headline(e)
-            if head:
-                a(r"\textit{" + esc(head) + r"}")
-            if e["bullets"]:
-                a(r"\begin{itemize}")
-                for b in e["bullets"]:
-                    a(r"  \item " + esc(b))
-                a(r"\end{itemize}")
-            a(r"\vspace{0.3em}")
+            _entry_block(a, e, r"\blueitem{" + esc(_dates(e, key, profile)) + ": "
+                         + esc(e["title"]) + "}", "0.6em")
         a(r"\rule{\linewidth}{0.4pt}")
 
     langs = languages_line(profile)
