@@ -1529,6 +1529,39 @@ def _plain_links(text: str, profile: dict) -> str:
     return "\n\n".join(out)
 
 
+_AT_START = re.compile(r"^At (?P<org>(?:the )?[A-Z0-9][^,.;]{0,60}?(?:, [A-Z][^,.;]{0,60}?)?), "
+                       r"(?P<rest>I\s.+)$")
+
+
+def _vary_place_starts(text: str, profile: dict) -> str:
+    """A sentence that opens "At <place>, I ..." right after another that did is
+    reworded: "<Place> is where I ...", then "While at <place>, I ...", in turn.
+    Three in a row read as a form being filled in (Aeon, 2026-12-17). Only the
+    words around the place change; the place and the claim stay the same. Only
+    for the profile's employers and schools: "The NEO & NERC robotics
+    competitions is where I created robots" was neither a place nor singular."""
+    places = {str(e.get(k, "")).strip().lower()
+              for sec, k in (("experience", "employer"), ("education", "institution"))
+              for e in profile.get(sec) or [] if e.get(k)}
+    out, prev_at, n = [], False, 0
+    for para in re.split(r"\n\s*\n", (text or "").strip()):
+        sents = [s for s in re.split(r"(?<=[.!?])\s+", para.strip()) if s]
+        for k, s in enumerate(sents):
+            m = _AT_START.match(s)
+            if m and prev_at and re.sub(r"^the ", "", m.group("org").lower()) in places:
+                org, rest = m.group("org"), m.group("rest")
+                if n % 2 == 0:
+                    head = org[0].upper() + org[1:]
+                    # "The Robotics Lab, Technische Hochschule Deggendorf, is where"
+                    sents[k] = f"{head}{',' if ',' in org else ''} is where {rest}"
+                else:
+                    sents[k] = f"While at {org}, {rest}"
+                n += 1
+            prev_at = bool(m)
+        out.append(" ".join(sents))
+    return "\n\n".join(out)
+
+
 def _current_degree(profile: dict) -> dict:
     """The degree in progress that has an expected end date, or {}."""
     return next((e for e in profile.get("education") or []
@@ -3559,6 +3592,7 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
         if best and field == "cover_letter":
             best = _join_split_bullets(_plain_phrasing(best, profile), profile)
             best = _true_sequence(_resolve_deictics(best, profile), profile)
+            best = _vary_place_starts(best, profile)
         results[field] = _polish_prose(_true_role(_true_names(best, profile),
                                                   (meta or {}).get("role", ""))) if best else best
         issues += best_problems
