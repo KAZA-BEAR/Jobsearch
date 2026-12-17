@@ -229,7 +229,8 @@ def _entry_block(a, e, first_line: str, gap: str):
     entry may still break."""
     keep = len(e["bullets"]) <= 10
     if keep:
-        a(r"\noindent\begin{minipage}{\linewidth}")
+        # \raggedright again: a minipage resets the text to justified
+        a(r"\noindent\begin{minipage}{\linewidth}\raggedright")
     head = _headline(e)
     a(first_line + (r" \\" if head else ""))
     if head:
@@ -271,6 +272,8 @@ ATS_PREAMBLE = r"""% ATS-optimised CV -- single column, no tables, no images, no
 \usepackage{parskip}
 \usepackage[hidelinks]{hyperref}
 \pagestyle{empty}
+% one column, all text left-aligned; only the dates sit on the right (2026-12-17)
+\AtBeginDocument{\raggedright}
 \titleformat{\section}{\large\bfseries\uppercase}{}{0em}{}[\vspace{-0.6em}\rule{\linewidth}{0.6pt}]
 \titlespacing*{\section}{0pt}{0.9em}{0.4em}
 \setlist[itemize]{label=\textbullet, leftmargin=1.2em, noitemsep, topsep=2pt, parsep=0pt}
@@ -337,7 +340,7 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
     out = [ATS_PREAMBLE]
     a = out.append
 
-    a(r"\begin{center}")
+    a(r"\begin{flushleft}")
     a(r"{\LARGE \textbf{" + esc(p["name"]) + r"}}\\[0.35em]")
     role = target_role(pkg)
     if role:
@@ -345,10 +348,11 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
     details = [text for _kind, text in contact(p)]
     if region.dob and p.get("date_of_birth"):
         details.append(f"{t['dob']}: " + p["date_of_birth"])
-    a(r" \textbar\ ".join(esc(c) for c in details))
+    # each item in one piece: "linkedin.com/" and "in/hamzakjq" fell on two lines
+    a(r" \textbar\ ".join(r"\mbox{" + esc(c) + "}" for c in details))
     if region.nationality and p.get("work_authorisation"):      # its own line: recruiters look for it
         a(r"\\ " + esc(p["work_authorisation"]))
-    a(r"\end{center}")
+    a(r"\end{flushleft}")
     a("")
 
     if r.get("summary"):
@@ -425,6 +429,8 @@ STYLED_PREAMBLE = r"""% Styled CV -- keeps the candidate's original visual templ
 \newcommand{\blueitem}[1]{\textcolor{subtitleblue}{\textbf{#1}}}
 \setlist[itemize]{label=\textbullet, leftmargin=*, noitemsep, topsep=0pt, parsep=0pt}
 \pagestyle{empty}
+% one column, all text left-aligned; only the dates sit on the right (2026-12-17)
+\AtBeginDocument{\raggedright}
 \begin{document}
 """
 
@@ -456,7 +462,9 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
     # the same icons, values and order as the styled cover letter
     # one line across the text width, like the styled letter (at full size with
     # fixed gaps it ran 28pt past the right margin)
-    a(r"\makebox[\linewidth][s]{\small " + contact_icons(p, r"\hfill ") + "}")
+    # left-aligned, wrapping between items: the full-width stretched box ran past
+    # the right margin and cut off the LinkedIn address (2026-12-17)
+    a(r"{\small " + contact_icons(p, r"\quad ") + r"\par}")
     extra = []
     if region.dob and p.get("date_of_birth"):
         extra.append(f"{t['dob']}: " + p["date_of_birth"])
@@ -488,8 +496,8 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
             continue
         a(r"\section*{" + heading + "}")
         for e in entries:
-            _entry_block(a, e, r"\blueitem{" + esc(_dates(e, key, profile)) + ": "
-                         + esc(e["title"]) + "}", "0.6em")
+            _entry_block(a, e, r"\blueitem{" + esc(e["title"]) + r"} \hfill "
+                         + esc(_dates(e, key, profile)), "0.6em")
         a(r"\rule{\linewidth}{0.4pt}")
 
     langs = languages_line(profile)
