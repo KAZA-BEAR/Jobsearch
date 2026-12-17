@@ -59,6 +59,7 @@ from linkedin_jobs import (
     PROVIDERS,
     RateLimiter,
     Store,
+    employer_from_text,
     request_with_retry,
 )
 
@@ -1542,7 +1543,7 @@ class JobSpyProvider(Provider):
             return v
 
         title = s("title")
-        company = s("company")
+        company = s("company") or employer_from_text(s("description"))
         loc = s("location")
         site = s("site", "jobspy")
         posted = row.get("date_posted")

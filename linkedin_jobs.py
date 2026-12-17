@@ -39,6 +39,43 @@ DB_PATH = os.environ.get("JOBS_DB", "jobs.db")
 # Model
 # --------------------------------------------------------------------------
 
+# Capitalised words; "der"/"of"/"&" may join them.
+_NAME = r"[A-ZÄÖÜ][\w&.\-]*(?: (?:(?:& |of |for )?[A-ZÄÖÜ][\w&.\-]*)){0,4}"
+_EMPLOYER_SAYS = (
+    # "Muster Robotics GmbH"
+    re.compile(rf"\b({_NAME} (?:GmbH(?: & Co\. KG)?|AG|SE|KG|UG|e\. ?V\.|Ltd|Inc|B\.V\.))(?!\w)"),
+    # "Aeon Robotics entwickelt Roboterhände", "Acme Robots is a ..."
+    re.compile(rf"(?:^|[.!?]\s+)({_NAME}) (?:entwickelt|baut|fertigt|produziert|develops|builds|"
+               r"designs|manufactures|ist ein|ist eine|is an?)\b", re.M),
+    # "Bei Eisbach Systems bauen wir", "At Acme Robots, we build"
+    re.compile(rf"\b(?:[Bb]ei(?: der)?|At) ({_NAME}),? (?:\w+ wir|\w+st [Dd]u|we|you)\b"),
+    # "Institut für Smarte Entwicklung ... der TU Hamburg"
+    re.compile(r"\b(?:Institut|Lehrstuhl|Fachgebiet)\b[^.\n]{0,90}?\b(?:der|an der) "
+               r"((?:TU|TH|FH|HS|RWTH|Universität|Hochschule|Technischen? Universität|"
+               r"Technischen? Hochschule) [A-ZÄÖÜ][\w\-]+)"),
+)
+# A name made only of these is a topic, not an employer ("Robotik ist ein ...").
+_TOPIC_WORDS = set("ki ai robotik robotics automatisierung automation software it engineering "
+                   "systems systeme technik technology digitalisierung maschinenbau das die der "
+                   "dies diese dieser unser unsere wir du the this our we it deine your".split())
+
+
+def employer_from_text(description: str) -> str:
+    """The employer as the opening of an ad names it, or "" when unsure. Indeed sends
+    no employer for some ads (3 of 11 on 2026-12-16), though the text names it."""
+    opening = re.sub(r"[*_#\\]+", "", description or "")[:700]
+    for pattern in _EMPLOYER_SAYS:
+        for m in pattern.finditer(opening):
+            name = m.group(1).strip(" .,-")
+            words = [w.lower() for w in re.findall(r"\w+", name)]
+            # one plain word before "ist ein" is as often a noun ("Teamarbeit ist ein")
+            if len(words) >= 2 and words[0] not in _TOPIC_WORDS - {"ki", "ai"} \
+                    and not set(words) <= _TOPIC_WORDS \
+                    and not re.match(r"(?:[DdMmSs]ein|[Uu]nser|[Ii]hr)|\w*[a-zäöü](?:e|er|en|es)\b", name):
+                return name
+    return ""
+
+
 @dataclass
 class Job:
     job_id: str
@@ -80,6 +117,8 @@ class Job:
             if v is None and k not in ("salary_min", "salary_max", "fit_score"):
                 kw[k] = ""
         kw["remote"] = bool(kw.get("remote"))
+        if not kw.get("company") and str(kw.get("source", "")).startswith("jobspy"):
+            kw["company"] = employer_from_text(kw.get("description", ""))
         return cls(**kw)
 
 

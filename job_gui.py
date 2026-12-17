@@ -4043,6 +4043,8 @@ class App(tk.Tk):
         if self._passes(job):
             self.tree.insert("", "end", iid=iid, tags=self._tags(job, new),
                              values=self._values(job))
+            if new:
+                self._place(iid)
         self._count_badges()
 
     def _count_badges(self) -> None:
@@ -4257,13 +4259,27 @@ class App(tk.Tk):
         self._sort(*getattr(self, "_last_sort", ("fit", True)))
         self.status.set(f"{len(self.tree.get_children(''))} of {len(self.rows)} jobs shown")
 
+    def _sort_key(self, iid: str, col: str):
+        v = self.tree.set(iid, col)
+        if col == "fit":
+            return int(v) if str(v).isdigit() else -1
+        return str(v).lower()
+
+    def _place(self, iid: str) -> None:
+        """Move a row just added to where the current sorting puts it: new results
+        stayed at the bottom, a 73 below the 62s (2026-12-16)."""
+        col, reverse = getattr(self, "_last_sort", ("fit", True))
+        own = self._sort_key(iid, col)
+        for pos, other in enumerate(self.tree.get_children("")):
+            if other != iid:
+                theirs = self._sort_key(other, col)
+                if (theirs < own) if reverse else (theirs > own):
+                    self.tree.move(iid, "", pos)
+                    return
+
     def _sort(self, col: str, reverse: bool) -> None:
-        def key(k):
-            v = self.tree.set(k, col)
-            if col == "fit":
-                return int(v) if str(v).isdigit() else -1
-            return str(v).lower()
-        items = sorted(self.tree.get_children(""), key=key, reverse=reverse)
+        items = sorted(self.tree.get_children(""), key=lambda k: self._sort_key(k, col),
+                       reverse=reverse)
         for pos, k in enumerate(items):
             self.tree.move(k, "", pos)
         self._last_sort = (col, reverse)

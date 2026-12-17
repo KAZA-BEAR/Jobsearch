@@ -1127,10 +1127,38 @@ _SAFE_QUESTION = {"en": "Could you tell me more about the research topics planne
                   "de": "Könnten Sie mir mehr über die geplanten Themen dieser Stelle erzählen?"}
 
 
-def fix_recruiter_question(text: str) -> str:
+# Real last words of one or two letters ("... work on?", "... involve me in it?").
+_SHORT_WORDS = set("it us me in on at do be up to of so go we he no by as is am an or if my "
+                   "zu an ab um er es da wo ob so du im am".split())
+
+
+def _mend_cut_word(question: str, job_text: str) -> str:
+    """Complete a last word the writer broke off: "... the research group Navigation
+    Mobile Ro?" -> "... Mobile Robots?" (Fraunhofer, 2026-12-16). The ad must have the
+    same word before it. A broken word of one or two letters that the ad cannot
+    complete gets the neutral question instead."""
+    m = re.search(r"([^\W\d_]+)\s+([^\W\d_]{1,4})\?$", question)
+    if not m or re.search(rf"\b{re.escape(m.group(2))}\b", job_text):
+        return question
+    before, cut = m.groups()
+    whole = re.search(rf"\b{re.escape(before)}\s+({re.escape(cut)}[^\W\d_]{{2,}})", job_text)
+    if whole and cut.lower() not in _SHORT_WORDS:
+        return question[:m.start(2)] + whole.group(1) + "?"
+    if len(cut) <= 2 and not cut.isupper() and cut.lower() not in _SHORT_WORDS:
+        return _SAFE_QUESTION[text_language(question)]
+    return question
+
+
+def fix_recruiter_question(text: str, job_text: str = "") -> str:
     """Replace a question aimed the wrong way with a neutral one about the role, and
-    mend a noun copied from the job title where a verb belongs."""
+    mend a broken-off last word or a noun copied from the job title where a verb
+    belongs. `job_text`: the ad, needed to complete the broken-off word."""
     parts = [x for x in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if x.strip()]
+    if parts and job_text:
+        mended = _mend_cut_word(parts[-1], job_text)
+        if mended != parts[-1]:
+            parts[-1] = mended
+            text = " ".join(parts)
     if parts and _WRONG_ASK.search(parts[-1]):
         parts[-1] = _SAFE_QUESTION[text_language(text)]
         return " ".join(parts)

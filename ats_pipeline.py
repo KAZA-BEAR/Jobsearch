@@ -1404,7 +1404,7 @@ def _add_studies(letter: str, profile: dict, requirements=(), job_text: str = ""
     asks_language = not job_text or re.search(r"\b(?:deutsch\w*|german|englisch\w*|english)\b",
                                               job_text, re.I)
     if asks_language and not _LANGUAGE_TALK.search(flat):
-        extra += _languages_sentences(profile.get("languages") or [])
+        extra += _languages_sentences(profile.get("languages") or [], job_text)
     if extra:
         closed = bool(_HAS_CLOSING.search(paras[-1]))
         at = len(paras) - 1 if closed else len(paras)
@@ -1897,10 +1897,16 @@ _LEVEL_RANK = {"native": 0, "mother tongue": 0, "c2": 1, "fluent": 1, "c1": 2, "
                "elementary": 5, "a1": 6, "beginner": 6, "basic": 6}
 
 
-def _languages_sentences(langs: list) -> list:
-    """Languages as a person writes them, strongest first: "Urdu is my native
-    language, and I speak English fluently. My German is at beginner level." (not
-    "I speak German (beginner) and English (fluent). My Urdu is at native level.")"""
+def _languages_sentences(langs: list, job_text: str = "") -> list:
+    """Languages as a person writes them, in one sentence, strongest first: "Urdu is
+    my native language, and I speak English at C1 level and German at A2 level." One
+    sentence per language read as filler (Fraunhofer, 2026-12-16). With `job_text`,
+    only the languages the ad names."""
+    if job_text:
+        german = {"german": "deutsch", "english": "englisch", "french": "franz"}
+        langs = [l for l in langs if re.search(
+            rf"\b(?:{re.escape(l['language'])}|{german.get(l['language'].lower(), l['language'])})",
+            job_text, re.I)]
     rank = lambda l: _LEVEL_RANK.get(str(l.get("level", "")).strip().lower(), 3)
     native, fluent, rest = [], [], []
     for l in sorted(langs, key=rank):
@@ -1908,14 +1914,15 @@ def _languages_sentences(langs: list) -> list:
     parts = []
     if native:
         parts.append(f"{' and '.join(native)} {'is my native language' if len(native) == 1 else 'are my native languages'}")
-    if fluent:
-        parts.append(f"I speak {' and '.join(fluent)} fluently")
-    out = [(", and ".join(parts) + ".")[0].upper() + (", and ".join(parts) + ".")[1:]] if parts else []
+    spoken = [f"{' and '.join(fluent)} fluently"] if fluent else []
     for l in sorted((l for l in langs if l["language"] in rest), key=rank):
         level = str(l["level"]).strip()
         level = level.upper() if re.fullmatch(r"[abc][12]", level, re.I) else level.lower()
-        out.append(f"My {l['language']} is at {level} level.")
-    return out
+        spoken.append(f"{l['language']} at {level} level")
+    if spoken:
+        parts.append("I speak " + (", ".join(spoken[:-1]) + " and " + spoken[-1]
+                                   if len(spoken) > 1 else spoken[0]))
+    return [", and ".join(parts) + "."] if parts else []
 
 
 _NUMBER_WORDS = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six",
@@ -2546,7 +2553,8 @@ def _tidy_letter(text: str, profile: dict, role: str = "", ad: str = "",
     languages the profile's plain wording once, and write "at" for "@" in prose.
     Only removes or swaps in profile wording, so it adds no claim. Keeps the text as
     it was when fewer than three sentences would remain."""
-    langs = _languages_sentences(profile.get("languages") or [])
+    langs = (_languages_sentences(profile.get("languages") or [], ad)
+             or _languages_sentences(profile.get("languages") or []))
     blob = checks._profile_blob(profile)
     english = checks.text_language(text or "") == "en"
     allowed = {w.lower() for w in re.findall(r"\w+", f"{role} {blob} {' '.join(skills)}")}
@@ -3233,7 +3241,7 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
         """Intro, one real bullet and a question, completed in code where missing."""
         text = _tidy_recruiter(_intro_stop(text or "", company), profile)
         text = _complete_recruiter(text or "", profile, list(requirements), (meta or {}).get("role", ""))
-        text = checks.fix_recruiter_question(text)
+        text = checks.fix_recruiter_question(text, job_description)
         orgs = "|".join(re.escape(e["employer"]) for e in profile.get("experience") or []
                         if e.get("employer"))
         if orgs:      # before the articles: "At the Robotics Lab, ..."
