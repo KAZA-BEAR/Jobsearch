@@ -994,6 +994,10 @@ _SUMMARY_END = re.compile(r"^\s*(overall|in summary|in short|ultimately|to sum u
 _CONTRACTION = re.compile(r"\b\w+(n't|'re|'ve|'ll|'m|'d)\b|\b(it's|that's|there's|what's|here's|"
                           r"let's|i'm)\b", re.I)
 _PARTICIPLE = re.compile(r",\s+(?!including\b|according\b)[a-z]+ing\b")
+_STOCK_PARA = re.compile(r"(?:As an? [^,.]{3,80}\bat\b|During my (?:time|work|studies)\b|"
+                         r"In (?:a|my|the) project\b|While (?:working|studying) )", re.I)
+_STOCK_OPENING = re.compile(r"I am writing to (?:apply|express)\b|"
+                            r"Please consider my application\b", re.I)
 # A list: "A, B and C" / "A, B, and C", items of 1-3 words. Counted as a list of
 # three only with exactly three items ("UART, I2C, SPI and MAVLink" has four).
 _LIST = re.compile(r"(?<![\w,] )((?:[\w/+&.-]+(?: [\w/+&.-]+){0,2}, )+)"
@@ -1048,6 +1052,13 @@ def style_problems(text: str) -> list[str]:
     repeats = sum(a == b for a, b in zip(starts, starts[1:]))
     if repeats:
         out.append(f"{repeats} sentence(s) start with the same word as the one before")
+    # A CV retold paragraph by paragraph: "As an AI Engineer at ..., I", "During my time
+    # as ...", "In a project for ..." read as a template however varied the words are.
+    stock = sum(bool(_STOCK_PARA.match(p.strip())) for p in paras)
+    if stock >= 2:
+        out.append(f'{stock} paragraphs open with a job title or "During my time" / "In a project"')
+    if paras and _STOCK_OPENING.match(paras[0].strip()):
+        out.append(f'opens with a stock phrase ("{_STOCK_OPENING.match(paras[0].strip()).group(0)}")')
     if len(sentences) >= 5 and _cv([len(s.split()) for s in sentences]) < 0.3:
         out.append("sentences are all about the same length")
     if len(paras) >= 3 and _cv([len(p.split()) for p in paras]) < 0.15:
@@ -1077,7 +1088,10 @@ def predictability(text: str, sentence_logprobs: dict = None) -> dict:
     parts["stock words"] = round(min(1.0, ai_rate / 2) * 25)
     formula = (_triads(text) + len(_PARTICIPLE.findall(text)) * 0.5
                + bool(_NOT_BUT.search(text)) + bool(_BEYOND.search(text))
-               + bool(sentences and _SWEEPING.search(sentences[0])))
+               + bool(sentences and _SWEEPING.search(sentences[0]))
+               + bool(_STOCK_OPENING.match(text))
+               + 0.5 * sum(bool(_STOCK_PARA.match(p.strip()))
+                           for p in re.split(r"\n\s*\n", text) if p.strip()))
     parts["formula"] = round(min(1.0, formula / 4) * 15)
     ppl = None
     if sentence_logprobs:

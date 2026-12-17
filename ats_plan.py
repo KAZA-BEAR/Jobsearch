@@ -1009,8 +1009,16 @@ Content:
   requirements under JOB (a "proof (work done)" line is such a fact). Say what the
   candidate did in each, joining related facts into flowing sentences.
 - Say where each fact happened: the job and employer, lab or project written before
-  the colon in the fact ("As an Artificial Intelligence Engineer at SOCO Engineers
-  GmbH, I wrote ..."). Do not paste the facts one after another as a list.
+  the colon in the fact. Vary how: put the place first in one paragraph and at the end
+  of the sentence in another ("I wrote C++/Python code for the computation engine at
+  SOCO Engineers GmbH"). Never begin two paragraphs the same way, and never begin one
+  with "As a", "As an", "During my time" or "In a project". Do not paste the facts one
+  after another as a list.
+- Write ONE sentence on what drew the candidate to this role: name one specific thing
+  the ad says the team builds or works on (a product, method or problem, not just the
+  field), in your own words ("What drew me to the role is the team's work on ...").
+  Say only what the ad says about it - no praise of the company - and nothing about
+  the candidate's own skills, work or experience in that sentence. End it with [J].
 - A requirement whose proof is "listed only" (a skill or course) may be named in one
   short sentence. Never list tools or skills in bulk: name at most three tools in
   the whole letter, each inside a sentence about what the candidate did.
@@ -1022,9 +1030,9 @@ Content:
   this role"), and never claim contact or collaboration with the employer.
 - Follow the rules and the writing style above for every sentence.
 
-Form: 3 or 4 paragraphs separated by one blank line, 180-280 words. (1) the role and
-the candidate's current studies; (2) and (3) the chosen facts; (4) optional: one more
-matching fact. First person ("I"); never address the reader as "you" or
+Form: 3 or 4 paragraphs separated by one blank line, 180-280 words. (1) one plain
+sentence naming the role and the company, the sentence on what drew the candidate, and
+their current studies; (2) and (3) the chosen facts; (4) optional: one more matching fact. First person ("I"); never address the reader as "you" or
 write "we"/"our" as the company; never copy sentences from the job ad. No salutation,
 sign-off, date, address or markdown.
 
@@ -1248,6 +1256,30 @@ ENTAIL_SCHEMA = {
 
 def entail_prompt(facts: list, sentence: str) -> str:
     return ENTAIL.format(facts="\n".join(f"- {f}" for f in facts), sentence=sentence)
+
+
+# A sentence about the job (not the candidate) against the ad's own lines.
+AD_ENTAIL = """Decide whether lines from a job advertisement (below) support what the
+sentence (below) says about the job, the team or the employer.
+
+SUPPORTED: the ad says it, in any wording or more generally. Saying that something in
+the ad interests or drew the writer is fine.
+
+NOT supported - answer false - if the sentence adds anything about the job, team or
+employer that these lines do not state (a product, customer, method, place, size,
+reputation or praise), or says anything about the writer's own skills or experience.
+
+Answer with JSON: "supported" true or false, and "added": the words the lines do not
+back (empty when supported).
+
+Ad lines:
+{facts}
+
+Sentence: {sentence}"""
+
+
+def ad_entail_prompt(lines: list, sentence: str) -> str:
+    return AD_ENTAIL.format(facts="\n".join(f"- {l}" for l in lines), sentence=sentence)
 
 
 def recruiter_only_prompt(profile: dict, job: str, lang: str,

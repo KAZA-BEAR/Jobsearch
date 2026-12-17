@@ -1311,7 +1311,7 @@ def _double_check(texts: dict, profile: dict, requirements: list, meta: dict) ->
     for field, label in (("cover_letter", "cover letter"), ("recruiter_message", "recruiter message")):
         for s in re.split(r"(?<=[.!?])\s+", texts.get(field) or ""):
             s = " ".join(s.split())
-            if not s or s.endswith("?") or s in _CLOSING or not re.search(r"\b(I|my|me)\b", s):
+            if not s or s.endswith("?") or any(s in c for c in _CLOSINGS) or not re.search(r"\b(I|my|me)\b", s):
                 continue
             if checks._LEARNING.search(s) or _ENTHUSIASM.search(s) or _APPLYING.search(s):
                 continue
@@ -1414,7 +1414,7 @@ def _add_studies(letter: str, profile: dict, requirements=(), job_text: str = ""
             paras.insert(at, " ".join(extra))
     # the closing counts towards the length; framing adds it later anyway
     if not _HAS_CLOSING.search(paras[-1]):
-        paras.append(_CLOSING)
+        paras.append(_closing(job_text))
     return "\n\n".join(paras)
 
 
@@ -1513,9 +1513,15 @@ def _plain_links(text: str, profile: dict) -> str:
                 the = r"(?:the\s+)?"
                 lead = re.match(rf"(?:at|while at|during my time at)\s+{the}{re.escape(p)},\s+(?=I\b)",
                                 s, re.I)
+                # "I also worked at SOCO Engineers GmbH, where I automated ..." lost only
+                # the place and read "I also worked, where I automated ..." (2026-12-17)
+                frame = re.match(rf"I (?:also )?(?:worked|was|served|was employed)(?:\s+as\s+[^,]+?)?"
+                                 rf"\s+at\s+{the}{re.escape(p)},\s+where I\s+(?:also\s+)?", s)
                 if lead:
                     s = "There, " + s[lead.end():]
-                else:
+                elif frame:
+                    s = "I also " + s[frame.end():]
+                elif not re.search(rf"\bat\s+{the}{re.escape(p)},\s+where\b", s):
                     s = re.sub(rf"\s+at\s+{the}{re.escape(p)}(?=[\s,.;])", "", s, count=1)
             prev = here or prev
             sents[k] = s
@@ -1558,8 +1564,60 @@ def _graduation_line(letter: str, profile: dict, job_description: str) -> str:
     return "\n\n".join(paras)
 
 
+def _backed_by_ad(sentence: str, ad: str, call) -> bool:
+    """A sentence about the job, not the candidate, that the ad itself supports.
+    The fact-check sees only the candidate's facts, so it cut true sentences about
+    the employer: "the group develops autonomous robots for outdoor applications"
+    stood in the Fraunhofer ad (2026-12-17). Claims about the candidate never pass
+    here: they are checked against the profile alone."""
+    if not ad or checks._OWN_WIDE.search(sentence) or _claims_about_me(sentence):
+        return False
+    # The role and employer named in the sentence match the ad's title lines, not the
+    # line that backs the claim: matched apart, so a one-word link ("Energiewende" in
+    # "Du willst ... die Energiewende aktiv mitgestalten") still finds its line. The
+    # title lines are the labelled ones ("Position: ...", "Company: ..."), else the
+    # first line; a fixed "first three pieces" took a description line when
+    # "Location: Munich" was too short to count.
+    lines = [l.strip() for l in ad.splitlines() if l.strip()]
+    head = [l for l in lines if _AD_HEADER.match(l)] or lines[:1]
+    body = "\n".join(l for l in lines if l not in head)
+    ad_sents = [x.strip() for x in re.split(r"(?<=[.!?:;])\s+|\n+", body) if len(x.split()) >= 2]
+    stems = checks._content_stems(_MOTIVE.sub(" ", sentence)) - checks._content_stems(
+        " ".join(head)) - checks._content_stems("role position job caught attention because "
+                                               "drew team group work working company")
+    if not stems:
+        return False
+    ranked = sorted(ad_sents, key=lambda x: -len(stems & checks._content_stems(x)))[:4]
+    support = [x for x in ranked if stems & checks._content_stems(x)]
+    if not support:
+        return False
+    support = head + support
+    try:
+        raw = call(planning.ad_entail_prompt(support, sentence), max_tokens=200,
+                   schema=planning.ENTAIL_SCHEMA, temperature=0)
+        return bool(json.loads(raw).get("supported"))
+    except (PipelineError, ValueError, AttributeError):
+        return False
+
+
+_AD_HEADER = re.compile(r"^(?:position|title|role|job|company|employer|location|ort|"
+                        r"unternehmen|stelle)\s*:", re.I)
+# The only first-person words a sentence about the job may hold: why the role
+# appeals ("What drew me to the role is ...", "... caught my attention"). Anything
+# else in the first person is a claim about the candidate, checked on the profile.
+_MOTIVE = re.compile(r"\b(?:i am|i'm|i was)\s+(?:also\s+|particularly\s+|especially\s+)?"
+                     r"(?:drawn|interested|keen|eager|curious|glad|attracted|excited)\b|"
+                     r"\b(?:drew|draws|draw|attracts?|attracted|interests?|interested|appeals? to)"
+                     r"\s+me\b|\bmy\s+(?:attention|interest|curiosity)\b", re.I)
+_FIRST_PERSON = re.compile(r"\b(?:i|me|my|mine|myself)\b", re.I)
+
+
+def _claims_about_me(sentence: str) -> bool:
+    return bool(_FIRST_PERSON.search(_MOTIVE.sub(" ", sentence)))
+
+
 def factcheck(text: str, facts: str, call, log, profile: dict = None,
-              forbidden=(), known=()) -> tuple[str, list]:
+              forbidden=(), known=(), ad: str = "") -> tuple[str, list]:
     """Second model call as a fact-checker. Whole sentences it flags as unsupported
     are DELETED - this step only ever removes text. Learning / enthusiasm
     sentences, and flags whose own reason says the sentence is fine, are kept.
@@ -1689,6 +1747,9 @@ def factcheck(text: str, facts: str, call, log, profile: dict = None,
                     # The whole-letter verdict is checked once more, sentence by
                     # sentence; hard code rules below still apply to what it keeps.
                     if entailed(flat):
+                        overruled.add(flat)
+                        continue
+                    if _backed_by_ad(flat, ad, call):
                         overruled.add(flat)
                         continue
                     cut(para, k, flat, reason)
@@ -1847,6 +1908,12 @@ def _first_person(sentence: str) -> str:
         degree = sentence if re.match(r"[bm]\.", first, re.I) else body   # keep "M.Sc"
         m = re.match(r"(.+?)\s+in\s+(.+)", degree)
         return f"My {m.group(1)} is in {m.group(2)}" if m else f"I hold {degree}"
+    # "Have experience in ..." -> "I have experience in ...", not "I am a have ...";
+    # "Research interests are ..." -> "My research interests are ..." (2026-12-17)
+    if re.match(r"(have|has)$", first, re.I):
+        return "I have " + sentence.split(None, 1)[1] if len(sentence.split()) > 1 else sentence
+    if re.match(r"(?:research\s+|main\s+)?(interests?|focus|goal|aim)\b", sentence, re.I):
+        return "My " + body
     words = sentence.split()
     # "Pursuing an M.Eng" is a verb; "Aspiring Mechatronics Engineer" is an adjective.
     verb = (first.lower().endswith("ing") and len(words) > 1 and words[1][:1].islower()
@@ -2940,12 +3007,26 @@ def profile_letter(profile: dict, meta: dict, requirements: list, gap_names: lis
         p3.append("My skills also include " + (" and ".join(more_skills) if len(more_skills) <= 2
                   else ", ".join(more_skills[:-1]) + " and " + more_skills[-1]) + ".")
     p3 += _languages_sentences(profile.get("languages") or [])
-    return "\n\n".join(p for p in (p1, p2, " ".join(p3), _CLOSING) if p.strip())
+    return "\n\n".join(p for p in (p1, p2, " ".join(p3), _closing((meta.get("role") or "") + (meta.get("company") or ""))) if p.strip())
 
 
-_CLOSING = ("I would welcome the chance to discuss how I can support your team. "
-            "Thank you for considering my application.")
-_HAS_CLOSING = re.compile(r"\b(welcome the (chance|opportunity)|look forward|thank you|"
+# One fixed closing under every letter read as a template (2026-12-17): plain
+# variants, picked per job so the same job always gets the same one.
+_CLOSINGS = ("I would welcome the chance to discuss how I can support your team. "
+             "Thank you for considering my application.",
+             "I would be glad to talk about the role in an interview. Thank you for your time.",
+             "Thank you for reading my application. I look forward to hearing from you.",
+             # each sentence stands alone: the fact-check once cut the first and left
+             # "Thank you for considering it." (2026-12-17)
+             "I would be glad to discuss my application in more detail. Thank you for "
+             "your time.")
+
+
+def _closing(key: str = "") -> str:
+    return _CLOSINGS[sum(map(ord, key or "")) % len(_CLOSINGS)]
+
+
+_HAS_CLOSING = re.compile(r"\b(welcome the (chance|opportunity)|look forward|thank you|talk about|"
                           r"would be glad|discuss)\b", re.I)
 
 
@@ -3020,8 +3101,8 @@ def _frame_letter(text: str, profile: dict, meta: dict, log) -> str:
         paras = [opening] + kept
         log("The cover letter had no opening about the role; added the one from your profile.")
     if not _HAS_CLOSING.search(paras[-1]):
-        paras.append(_CLOSING)
-        log("The cover letter had no closing line; added the standard one.")
+        paras.append(_closing((meta.get("role") or "") + (meta.get("company") or "")))
+        log("The cover letter had no closing line; added a standard one.")
     return "\n\n".join(paras)
 
 
@@ -3088,7 +3169,7 @@ def _same_job_frame(sentence: str, n: int) -> str:
     return options[n % len(options)]
 
 
-def _multi_draft(drafters, make, call, check, facts, log, profile, forbidden, drafts):
+def _multi_draft(drafters, make, call, check, facts, log, profile, forbidden, drafts, ad=""):
     """Every model writes a cover-letter draft at the same time; each draft is
     fact-checked on its own; the checked drafts are merged in code. Returns
     (merged letter, removed sentences). Raises FactCheckFailed if no draft could be
@@ -3104,7 +3185,7 @@ def _multi_draft(drafters, make, call, check, facts, log, profile, forbidden, dr
                              temperature=min(0.3 + 0.3 * i, 0.9)))
         tokens = last_logprobs()
         try:
-            checked, removed = factcheck(raw, facts, call, lambda m: None, profile, forbidden)
+            checked, removed = factcheck(raw, facts, call, lambda m: None, profile, forbidden, ad=ad)
         except FactCheckFailed:
             return {"model": model_name, "raw": raw, "text": "", "removed": [], "tokens": tokens,
                     "failed": True}
@@ -3325,9 +3406,10 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
         try:
             if multi:
                 best, removed = _multi_draft(drafters, make, call, check, facts, log, profile,
-                                             forbidden, drafts)
+                                             forbidden, drafts, ad=job_description)
             else:
-                best, removed = factcheck(best or "", facts, call, log, profile, forbidden)
+                best, removed = factcheck(best or "", facts, call, log, profile, forbidden,
+                                          ad=job_description)
         except FactCheckFailed:
             # Unchecked text is never used: the letter is built from the profile
             # below, the recruiter message from code.
@@ -3357,7 +3439,8 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
             removed_all += [f"{field.replace('_', ' ')} (rewrite, citation check): {r}" for r in cut2]
             try:
                 text, removed2 = factcheck(text, facts, call, log, profile, forbidden,
-                                           known=[r.split(" (")[0] for r in removed])
+                                           known=[r.split(" (")[0] for r in removed],
+                                           ad=job_description)
                 problems2 = check(text) + checks.gap_claims(text, forbidden)
             except FactCheckFailed:
                 log("The rewrite could not be fact-checked; keeping the checked first draft.")
@@ -3394,7 +3477,8 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
             best_problems = check(best) + checks.gap_claims(best, forbidden)
         if field == "cover_letter" and best and not built:
             best = _style_pass(best, drafts, facts, call, log, profile, forbidden,
-                               [r.split(" (")[0] for r in removed], check, write=write)
+                               [r.split(" (")[0] for r in removed], check, write=write,
+                               ad=job_description)
             # code-only rewording, undone if any code check objects to the result
             fact_lines = [l.lstrip("- ") for l in facts.splitlines() if l.strip()]
             varied = _vary_openings(best, profile)
@@ -3514,7 +3598,8 @@ def _sentence_logprobs(text: str, drafts: list) -> dict:
 STYLE_PASS_ABOVE = 50
 
 
-def _style_pass(text, drafts, facts, call, log, profile, forbidden, known, check, write=None):
+def _style_pass(text, drafts, facts, call, log, profile, forbidden, known, check, write=None,
+                ad=""):
     """One rewrite of a fact-checked letter for style only (the "write like a
     human" rules), kept only if it passes the fact-check without losing anything,
     still has letter shape, and reads less machine-like."""
@@ -3536,7 +3621,7 @@ def _style_pass(text, drafts, facts, call, log, profile, forbidden, known, check
                                                              predictable), max_tokens=1200, logprobs=True))
     drafts.append(last_logprobs())
     try:
-        fixed, removed = factcheck(raw, facts, call, log, profile, forbidden, known=known)
+        fixed, removed = factcheck(raw, facts, call, log, profile, forbidden, known=known, ad=ad)
     except FactCheckFailed:
         log("The style revision could not be fact-checked; keeping the checked letter.")
         return text
