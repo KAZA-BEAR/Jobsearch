@@ -22,7 +22,7 @@ import sys
 import threading
 import traceback
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import tkinter as tk
@@ -36,6 +36,7 @@ from job_sources import (MARKETS, KINDS, EuresProvider, classify, is_student_sui
                              matches_field,
                              ADZUNA_EUROPE, ADZUNA_EU_DEFAULTS, keep_adzuna_europe)
 import ats_claude
+import autopilot
 from ats_pipeline import (
     DEFAULT_BASE_URL, DEFAULT_LOCAL_MODELS, PipelineError, _same_model, list_local_models,
 )
@@ -401,6 +402,7 @@ class App(tk.Tk):
         self.after(120, self._drain)
         self.load_saved()
         self.after(1500, self._maybe_auto_sweep)
+        self.after(3000, self._maybe_autopilot)
         self._profile_mtime = 0.0
         self.after(4000, self._watch_profile)
 
@@ -534,12 +536,19 @@ class App(tk.Tk):
 
     # ---------------- layout ----------------
 
-    NAV = (("jobs", "Jobs"), ("find", "Find jobs"), ("apps", "Applications"),
-           ("screen", "Screen documents"), ("skills", "Skills"), ("profile", "Profile"),
-           ("companies", "New companies"), ("settings", "Settings"))
+    NAV = (("auto", "Autopilot"), ("jobs", "Jobs"), ("apps", "Applications"),
+           ("profile", "Profile"), ("settings", "Settings"))
+    # sidebar entries that hold several pages, switched by a bar above the page
+    SUBPAGES = {
+        "jobs": (("jobs", "Found jobs"), ("find", "Search"), ("companies", "New companies")),
+        "apps": (("apps", "Write and track"), ("screen", "Check documents")),
+        "profile": (("profile", "My profile"), ("skills", "Skill gaps")),
+    }
+    PAGES = ("auto", "jobs", "find", "companies", "apps", "screen", "profile", "skills",
+             "settings")
 
     def _build_layout(self) -> None:
-        self._page = ""
+        self._page = self._group = ""
         root = tk.Frame(self, bg=self.BG)
         root.pack(fill="both", expand=True)
         self._sidebar(root)
@@ -553,8 +562,11 @@ class App(tk.Tk):
 
         self.content = ttk.Frame(main, padding=(18, 14, 18, 6))
         self.content.pack(fill="both", expand=True)
-        self.pages: dict[str, ttk.Frame] = {k: ttk.Frame(self.content) for k, _ in self.NAV}
+        self.pages: dict[str, ttk.Frame] = {k: ttk.Frame(self.content) for k in self.PAGES}
+        self._subbar = ttk.Frame(self.content)
+        self._sub = tk.StringVar()
         self._page_jobs(self.pages["jobs"])
+        self._page_auto(self.pages["auto"])
         self._page_find(self.pages["find"])
         # Settings before the pages that read its fields (models, server, SEC email).
         self._page_settings(self.pages["settings"])
@@ -563,7 +575,7 @@ class App(tk.Tk):
         self._page_screen(self.pages["screen"])
         self._page_skills(self.pages["skills"])
         self._page_profile(self.pages["profile"])
-        self.show_page("jobs")
+        self.show_page("auto")
         self._sweep_refresh_status()
 
     def _sidebar(self, root) -> None:
@@ -599,7 +611,7 @@ class App(tk.Tk):
 
     def _nav_paint(self, key: str, hover: bool = False) -> None:
         b = self._nav[key]
-        on = key == self._page
+        on = key == self._group
         b.configure(bg=self.SIDE_ON if on or hover else self.SIDE,
                     fg="white" if on else self.SIDE_FG,
                     font=("Segoe UI Semibold" if on else "Segoe UI", 11))
@@ -618,6 +630,17 @@ class App(tk.Tk):
         if self._page:
             self.pages[self._page].pack_forget()
         self._page = key
+        self._group = next((g for g, subs in self.SUBPAGES.items() if key in dict(subs)), key)
+        self._subbar.pack_forget()
+        for child in self._subbar.winfo_children():
+            child.destroy()
+        for value, text in self.SUBPAGES.get(self._group, ()):
+            ttk.Radiobutton(self._subbar, text=text, value=value, variable=self._sub,
+                            style="Seg.Toolbutton",
+                            command=lambda k=value: self.show_page(k)).pack(side="left")
+        if self._group in self.SUBPAGES:
+            self._sub.set(key)
+            self._subbar.pack(fill="x", pady=(0, 10))
         self.pages[key].pack(fill="both", expand=True)
         for k in self._nav:
             self._nav_paint(k)
@@ -645,6 +668,102 @@ class App(tk.Tk):
     def _page_jobs(self, page) -> None:
         self._header(page, "Jobs", "everything found so far, best fit first")
         self._results(page)
+
+    # ---------------- page: autopilot ----------------
+
+    def _page_auto(self, page) -> None:
+        self._header(page, "Autopilot", "one button: search, pick, write. Nothing is sent")
+        opts = autopilot.settings()
+        box = ttk.LabelFrame(page, text=" What to write ", padding=12)
+        box.pack(fill="x")
+        pad = dict(sticky="w", pady=3, padx=(0, 10))
+        self.au_from = tk.StringVar(value=opts["available_from"])
+        self.au_count = tk.StringVar(value=str(opts["count"]))
+        self.au_fit = tk.StringVar(value=str(opts["min_fit"]))
+        self.au_search = tk.BooleanVar(value=opts["search"])
+        self.au_german = tk.BooleanVar(value=opts["skip_german"])
+        self.au_start = tk.BooleanVar(value=opts["on_start"])
+        ttk.Label(box, text="I can start from").grid(row=0, column=0, **pad)
+        ttk.Entry(box, textvariable=self.au_from, width=18).grid(row=0, column=1, **pad)
+        ttk.Label(box, text="Applications per run").grid(row=1, column=0, **pad)
+        ttk.Spinbox(box, from_=1, to=10, textvariable=self.au_count, width=5).grid(row=1, column=1, **pad)
+        ttk.Label(box, text="Lowest fit score").grid(row=2, column=0, **pad)
+        ttk.Spinbox(box, from_=0, to=100, increment=5, textvariable=self.au_fit, width=5).grid(
+            row=2, column=1, **pad)
+        for i, (var, text) in enumerate((
+                (self.au_search, "Search for new graduate jobs first"),
+                (self.au_german, "Skip ads that ask for good German"),
+                (self.au_start, "Do this by itself when the app opens (once a day)")), start=3):
+            ttk.Checkbutton(box, text=text, variable=var, command=self._auto_save).grid(
+                row=i, column=0, columnspan=2, **pad)
+
+        bar = ttk.Frame(page, padding=(0, 12, 0, 8))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Find jobs and write applications", style="Run.TButton",
+                   command=self.run_autopilot).pack(side="left")
+        ttk.Button(bar, text="Open the files",
+                   command=lambda: os.startfile(str(outputs_dir()))).pack(side="left", padx=8)
+        ttk.Label(page, text="Stop with the Stop button below. Each application takes about a "
+                             "minute and uses your Claude plan.", style="Muted.TLabel").pack(anchor="w")
+        self.au_report = tk.Text(page, wrap="word", height=12, relief="flat", bg=self.CARD,
+                                 fg=self.TEXT, padx=10, pady=8, font=("Segoe UI", 10))
+        self.au_report.pack(fill="both", expand=True, pady=(8, 0))
+        reports = sorted(Path(outputs_dir()).glob("autopilot_*.md"))
+        self._auto_show(reports[-1].read_text(encoding="utf-8") if reports else
+                        "The list of written applications appears here.")
+
+    def _auto_show(self, text: str) -> None:
+        self.au_report.configure(state="normal")
+        self.au_report.delete("1.0", "end")
+        self.au_report.insert("1.0", text)
+        self.au_report.configure(state="disabled")
+
+    def _auto_save(self) -> None:
+        def number(var, default):
+            return int(var.get()) if var.get().strip().isdigit() else default
+        autopilot.save_settings(
+            available_from=self.au_from.get().strip(),
+            count=max(1, number(self.au_count, 3)), min_fit=number(self.au_fit, 50),
+            search=self.au_search.get(), skip_german=self.au_german.get(),
+            on_start=self.au_start.get())
+
+    def run_autopilot(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("Busy", "Something is already running. Wait for it to finish.")
+            return
+        self._auto_save()
+        profile = self.ats_profile_path.get().strip()
+        if not Path(profile).exists():
+            messagebox.showerror("Profile not found", f"Cannot find profile.json at:\n{profile}")
+            return
+        writer = self.ats_writer.get().strip() or ats_claude.WRITER_MODEL
+        reviewer = self.ats_reviewer.get().strip() or ats_claude.REVIEWER_MODEL
+
+        def task(w: Worker) -> None:
+            try:
+                report = autopilot.run(self.store, Path(profile), log=w.log, cancelled=w.cancelled,
+                                       on_job=w.found, writer=writer, reviewer=reviewer)
+            except PipelineError as e:
+                err = str(e)
+                w.log(f"[auto] ERROR: {err}")
+                self._ui(lambda: messagebox.showerror("Autopilot failed", err))
+                return
+            text = report.read_text(encoding="utf-8")
+            self._ui(lambda: self._auto_show(text))
+            self._ui(self.load_saved)
+
+        self._auto_show("Working… progress is in the Activity log below.")
+        if not self._log_box.winfo_ismapped():
+            self.toggle_log()
+        self.start("Autopilot", task)
+
+    def _maybe_autopilot(self) -> None:
+        opts = autopilot.settings()
+        if opts["on_start"] and opts["last_run"] != date.today().isoformat():
+            if self.worker and self.worker.is_alive():
+                self.after(60_000, self._maybe_autopilot)     # after the daily sweep
+            else:
+                self.run_autopilot()
 
     # ---------------- page: find jobs ----------------
 
@@ -3624,6 +3743,8 @@ class App(tk.Tk):
         reviewer  = self.ats_reviewer.get().strip() or ats_claude.REVIEWER_MODEL
         recruiter = self.ats_recruiter.get().strip()
         notes     = self.ats_notes.get("1.0", "end").strip()
+        start = autopilot.availability_note(jd, autopilot.settings()["available_from"])
+        notes = "\n".join(n for n in (notes, start) if n)
         compile_  = self.ats_compile.get()
         cover     = self.ats_cover.get()
         out_root  = outputs_dir()

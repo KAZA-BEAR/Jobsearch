@@ -22,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import ai_clean
 import apply_render
 import ats_checks as checks
 import ats_pipeline as pipe
@@ -77,7 +78,10 @@ one page. It should read as if this person wrote it for this one job:
 
 Plain words, mixed sentence lengths, not apologetic. No stock phrases ("passionate",
 "leverage", "I am excited to", "aligns well with"), no dashes as punctuation, no run of five
-or more words copied from the ad. Do not fall back on set lines such as "is among my research
+or more words copied from the ad. No sentence that only announces the next one, no neat pairings ("two kinds of work",
+"both sides"), and no clause added after a fact to explain why the employer should care.
+State a gap as "I have not yet ...", never as what the CV or profile does not show.
+Do not fall back on set lines such as "is among my research
 interests", "that matters here because" or "I would start small". "Built" is not "designed",
 and an interest is not experience. Every claim must survive "tell me more about that".
 
@@ -104,7 +108,8 @@ REVIEWER_SYSTEM = f"""You are the hiring manager for this job, reading a draft a
 {_SHARED}
 
 `unsupported`: claims the profile does not support, including stretched facts and decisions or
-plans stated in the candidate's name that they never gave.
+plans stated in the candidate's name that they never gave. Saying they have not yet done
+something the profile does not list is an honest gap, not an unsupported claim.
 `improvements`: at most five, most important first, only ones that would change your decision
 to interview: stronger evidence in the profile left unused, a key requirement neither shown nor
 admitted, text that sounds machine written or copied from the ad. Never ask for something the
@@ -234,6 +239,12 @@ def generate(job_text: str, region_code: str, profile_path, outputs_root, style:
                     "claim; take the other points where they are right.",
                     DRAFT_SCHEMA, writer, cancelled)
 
+    log("Removing AI wording…")
+    draft, edited = ai_clean.clean(
+        draft, lambda system, prompt, fields: ask(
+            system, prompt, _object(**{f: _TEXT for f in fields}), writer, cancelled))
+    left = ai_clean.stock(draft)
+    log(f"   {edited} sentence(s) rewritten" + (f"; still there: {'; '.join(left)}" if left else ""))
     draft = _tidy(draft, profile)
     draft["lang"] = lang
     if recruiter:
@@ -252,8 +263,10 @@ def generate(job_text: str, region_code: str, profile_path, outputs_root, style:
             WRITER_SYSTEM, f"{task}\n\n<letter>\n{draft['cover_letter']}\n</letter>\n\nShorten "
             f"this letter to at most {min(300, words * 4 // 5)} words. Cut the weakest points; "
             "add no claim.", _object(cover_letter=_TEXT), writer, cancelled)["cover_letter"]
+        draft["cover_letter"] = ai_clean.scrub(draft["cover_letter"])
         pkg, out, problems = build()
     pkg["issues"] = problems
+    pkg["eligibility"] = draft.get("eligibility") or []
     spent = {k: USAGE[k] - before[k] for k in USAGE}
     log(f"Claude: {spent['calls']} requests, {spent['input'] + spent['output']:,} tokens")
     notes_md = ["", "## Claude's review of the first draft", ""]

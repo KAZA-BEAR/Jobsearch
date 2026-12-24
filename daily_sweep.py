@@ -143,14 +143,15 @@ def _claim_run(force: bool) -> tuple[bool, str]:
 # --------------------------------------------------------------------------
 
 def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None = None,
-              on_job=None, store: Store | None = None) -> dict | None:
+              on_job=None, store: Store | None = None, config: dict | None = None,
+              record: bool = True) -> dict | None:
     """Run every enabled source once. Returns a summary, or None if gated."""
     ok, why = _claim_run(force)
     if not ok:
         log(f"[sweep] skipped: {why}. Use force to run again.")
         return None
 
-    cfg = load_config()
+    cfg = config or load_config()
     apply_saved_api_keys()      # the scheduled task runs without the app
     if store is None:
         from fit_score import load_default_scorer
@@ -284,8 +285,9 @@ def run_sweep(force: bool = False, log=print, cancelled: threading.Event | None 
             "new_good_fit": len(top),
             "top": top,
         }
-        state.update(last_run_date=datetime.now().date().isoformat(),
-                     last_run_at=summary["finished"], last_summary=summary)
+        if record:          # a one-off search leaves today's daily sweep due
+            state.update(last_run_date=datetime.now().date().isoformat(),
+                         last_run_at=summary["finished"], last_summary=summary)
         _save_state(state)
 
     log(f"[sweep] done: {summary['new_total']} new jobs, "

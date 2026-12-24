@@ -34,6 +34,11 @@ claims; read the letter before you send it all the same.
 
 ## Features
 
+**Autopilot** (the app's first page): one button searches for graduate jobs in Germany,
+picks the best matches, and writes a CV and letter for each, from the start date you give.
+Every letter is edited to remove machine-sounding wording. Nothing is sent: read the
+files and apply yourself.
+
 **Job search** (keyless sources unless noted)
 
 | Source | What it covers |
@@ -219,6 +224,10 @@ one folder above it → the copy bundled into the `.exe` (last resort; the log w
 A sidebar on the left has seven pages, in a dark theme that is easy on the eyes over long
 sessions. Searches run in the background; the status bar at the bottom shows progress
 and the latest message, and **Activity log** opens the full log.
+
+The sidebar has five entries: **Autopilot**, **Jobs** (Found jobs, Search, New companies),
+**Applications** (Write and track, Check documents), **Profile** (My profile, Skill gaps)
+and **Settings**. Where an entry holds several pages, a bar above the page switches them.
 
 | Page | Purpose |
 |---|---|
@@ -449,6 +458,8 @@ Generated CVs and letters go to `ats_outputs\` in the project folder instead (se
 | `job_gui.py` | desktop app (Tkinter); `--ats` and `--sweep` headless modes |
 | `ats_claude.py` | the writer, reviewer and small lookups, through Claude Code |
 | `apply_render.py` | one draft to CV and letter files, with the checks; used by the app and `/apply` |
+| `ai_clean.py` | removes invisible characters, punctuation dashes and formulaic sentences from each letter |
+| `autopilot.py` | the Autopilot page: graduate search, job choice, applications, summary file |
 | `ats_pipeline.py` | CV assembly, `report.md`, LaTeX compiling, finding Ollama |
 | `ats_checks.py` | keyword fit, language and ad parsing, style signals, and Screen documents (text extraction, ATS checks, AI-likeness) |
 | `ats_latex.py` | LaTeX templates for CVs and letters, and per-market conventions (photo, date of birth, nationality) |

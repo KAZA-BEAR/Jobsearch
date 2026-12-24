@@ -33,6 +33,8 @@ a = Analysis(
         'ats_pipeline',
         'ats_claude',
         'apply_render',
+        'ai_clean',
+        'autopilot',
         'ats_checks',
         'jobspy',               # imported only when a LinkedIn / Indeed search runs
         'employer_feeds',

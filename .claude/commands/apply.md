@@ -49,7 +49,9 @@ it for this one job:
 - close with the practical facts (studies, finishing date, place, languages).
 
 Plain words, mixed sentence lengths, not apologetic. No stock phrases ("passionate",
-"leverage", "I am excited to", "aligns well with"), no dashes as punctuation, no run of five or
+"leverage", "I am excited to", "aligns well with"), no dashes as punctuation, no sentence that
+only announces the next one, no neat pairings ("two kinds of work", "both sides"), no clause
+added after a fact to explain why the employer should care, no run of five or
 more words copied from the ad, no set lines repeated from letter to letter. Every claim must
 survive "tell me more about that". Never put into the candidate's mouth a decision, plan,
 preference or availability they have not given; raise it with them instead.

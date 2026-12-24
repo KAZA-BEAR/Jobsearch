@@ -107,7 +107,7 @@ echo  [5/7] Import check ...
 REM Imports every module the .exe bundles, so a missing dependency or a
 REM broken import fails here in seconds instead of inside the built .exe.
 set "JOBSEARCH_DATA_DIR=%TEMP%\JobsearchAssistant-buildcheck"
-"%PY%" -c "import job_gui, daily_sweep, fit_score, linkedin_jobs, job_sources, employer_feeds, system_checks, ats_pipeline, ats_checks, ats_latex, ats_claude, apply_render, skill_bank; from fit_score import load_default_scorer; assert load_default_scorer() is not None, 'profile.json missing or invalid'; print('       all modules import, profile.json OK')" || goto :fail
+"%PY%" -c "import job_gui, daily_sweep, fit_score, linkedin_jobs, job_sources, employer_feeds, system_checks, ats_pipeline, ats_checks, ats_latex, ats_claude, apply_render, skill_bank, ai_clean, autopilot; from fit_score import load_default_scorer; assert load_default_scorer() is not None, 'profile.json missing or invalid'; print('       all modules import, profile.json OK')" || goto :fail
 set "JOBSEARCH_DATA_DIR="
 
 REM ---- 6. Build ----------------------------------------------------------
