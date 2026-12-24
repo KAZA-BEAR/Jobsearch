@@ -34,7 +34,6 @@ a = Analysis(
         'ats_claude',
         'apply_render',
         'ats_checks',
-        'ats_plan',
         'jobspy',               # imported only when a LinkedIn / Indeed search runs
         'employer_feeds',
         'fit_score',

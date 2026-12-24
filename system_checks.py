@@ -508,17 +508,17 @@ def _hw_ram():
 def _hw_gpu():
     gpus = _gpus()
     need = model_footprint()
-    need_s = (f"the largest CV model needs about {need:.1f} GB (Ollama runs the judge and writer "
-              "one at a time)") if need else "model size unknown"
+    need_s = (f"the deep check's model needs about {need:.1f} GB" if need
+              else "model size unknown")
     if not gpus:
-        return WARN, f"no GPU found; models run on the CPU, which is much slower ({need_s})"
+        return WARN, f"no GPU found; the deep check runs on the CPU, which is much slower ({need_s})"
     best = max((v for _n, v in gpus if v), default=None)
     names = ", ".join(f"{n} ({v:.0f} GB)" if v else n for n, v in gpus)
     if best is None:
         return WARN, f"{names}; GPU memory unknown ({need_s})"
     if need and best < need:
-        return WARN, (f"{names}; {need_s}, so part runs on the CPU and generation is "
-                      "slower. Use smaller models, or one model, to fit")
+        return WARN, (f"{names}; {need_s}, so part runs on the CPU and is "
+                      "slower. Only Screen documents' deep check is affected")
     return PASS, f"{names}; " + (f"{need_s}, which fits" if need else need_s)
 
 
