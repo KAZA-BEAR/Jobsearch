@@ -1017,6 +1017,8 @@ Content:
 - Write ONE sentence on what drew the candidate to this role: name one specific thing
   the ad says the team builds or works on (a product, method or problem, not just the
   field), in your own words ("What drew me to the role is the team's work on ...").
+  Take it from the description of the tasks: the job title, the employer's name and
+  the team's name are not such a thing, and repeating them says nothing.
   Say only what the ad says about it - no praise of the company - and nothing about
   the candidate's own skills, work or experience in that sentence. End it with [J].
 - A requirement whose proof is "listed only" (a skill or course) may be named in one

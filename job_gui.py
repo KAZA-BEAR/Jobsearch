@@ -35,9 +35,9 @@ from linkedin_jobs import (Store, Job, STATUSES, age_hours, data_dir, parse_post
 from job_sources import (MARKETS, KINDS, EuresProvider, classify, is_student_suitable,
                              matches_field,
                              ADZUNA_EUROPE, ADZUNA_EU_DEFAULTS, keep_adzuna_europe)
+import ats_claude
 from ats_pipeline import (
-    DEFAULT_BACKEND, DEFAULT_BASE_URL, DEFAULT_LOCAL_MODELS, DEFAULT_WRITER,
-    PipelineError, _same_model, list_local_models, run as ats_run,
+    DEFAULT_BASE_URL, DEFAULT_LOCAL_MODELS, PipelineError, _same_model, list_local_models,
 )
 from ats_latex import DEFAULT_REGION, REGIONS as ATS_REGIONS
 from employer_feeds import (
@@ -2212,15 +2212,16 @@ class App(tk.Tk):
         top = ttk.Frame(page)
         top.pack(fill="x")
 
-        cv = ttk.LabelFrame(top, text=" CV generator (Ollama) ", padding=10)
+        cv = ttk.LabelFrame(top, text=" CV generator and lookups (Claude) ",
+                            padding=10)
         cv.pack(side="left", fill="both", expand=True, padx=(0, 10))
         pad = dict(sticky="w", pady=3)
-        # Judge: reads requirements, fact-checks and edits CV bullets. Writer: writes the
-        # cover letter and recruiter message (comma-separate several to draft in
-        # parallel). The pipeline loads both in Ollama by itself.
-        rows = (("Judge model", "ats_model", DEFAULT_LOCAL_MODELS),
-                ("Letter writer", "ats_writer", DEFAULT_WRITER),
-                ("Server", "ats_base_url", DEFAULT_BASE_URL))
+        # Claude does the writing, reviewing and keyword lookups (ats_claude). The local
+        # model is only for Screen documents' deep check, which needs token probabilities.
+        rows = (("Local model (deep check)", "ats_model", DEFAULT_LOCAL_MODELS),
+                ("Claude writer", "ats_writer", ats_claude.WRITER_MODEL),
+                ("Claude reviewer", "ats_reviewer", ats_claude.REVIEWER_MODEL),
+                ("Ollama server", "ats_base_url", DEFAULT_BASE_URL))
         for i, (label, attr, default) in enumerate(rows):
             ttk.Label(cv, text=label).grid(row=i, column=0, **pad)
             var = tk.StringVar(value=default)
@@ -2229,16 +2230,16 @@ class App(tk.Tk):
             ttk.Entry(cv, textvariable=var, width=38).grid(row=i, column=1, padx=8, **pad)
         ttk.Button(cv, text="Detect local models", command=self._ats_detect).grid(
             row=0, column=2, **pad)
-        ttk.Label(cv, text="Ollama model names; download one with: ollama pull <name>",
-                  style="Muted.TLabel").grid(row=4, column=1, columnspan=2, padx=8, sticky="w")
-        ttk.Label(cv, text="Profile").grid(row=3, column=0, **pad)
+        ttk.Label(cv, text="Claude: opus, sonnet or haiku; needs Claude Code, signed in",
+                  style="Muted.TLabel").grid(row=5, column=1, columnspan=2, padx=8, sticky="w")
+        ttk.Label(cv, text="Profile").grid(row=4, column=0, **pad)
         # The shared lookup: the file picked last time, then the data dir and the
         # .exe's folder. "Next to __file__" inside the .exe is the temporary bundle,
         # which only ever holds the profile as it was at build time.
         self.ats_profile_path = tk.StringVar(value=str(default_profile_path()))
         ttk.Entry(cv, textvariable=self.ats_profile_path, width=38).grid(
-            row=3, column=1, padx=8, **pad)
-        ttk.Button(cv, text="Browse…", command=self._ats_browse_profile).grid(row=3, column=2, **pad)
+            row=4, column=1, padx=8, **pad)
+        ttk.Button(cv, text="Browse…", command=self._ats_browse_profile).grid(row=4, column=2, **pad)
 
         other = ttk.LabelFrame(top, text=" Sources & sweep ", padding=10)
         other.pack(side="left", fill="both", expand=True)
@@ -2271,9 +2272,9 @@ class App(tk.Tk):
                        command=lambda g=group: self.run_checks((g,))).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Copy report", command=self._copy_checks).pack(side="right")
         self.tests_summary = tk.StringVar(
-            value="Checks that every job source answers, Ollama has the CV models, this PC "
-                  "can run them, and the CV + letter pipeline works on a sample job "
-                  "(Pipeline loads the models; a few minutes). Nothing is stored.")
+            value="Checks that every job source answers, this PC, the local model for the deep "
+                  "check, and that Claude Code writes a CV + letter for a sample job (Pipeline "
+                  "uses your Claude plan). Nothing is stored.")
         ttk.Label(tab, textvariable=self.tests_summary, foreground=self.MUTED).pack(
             anchor="w", pady=(6, 4))
 
@@ -2324,17 +2325,18 @@ class App(tk.Tk):
         self._check_results.clear()
         self.tests_detail.set("")
         self.tests_summary.set("Running… API checks take up to a minute"
-                               + (", the Pipeline group a few minutes." if "Pipeline" in groups
+                               + (", the Pipeline group a minute or two." if "Pipeline" in groups
                                   else "."))
         base_url = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
         sec_email = self.radar_email.get().strip()
-        judge, writer = self.ats_model.get().strip(), self.ats_writer.get().strip()
+        judge = self.ats_model.get().strip()
+        writer, reviewer = self.ats_writer.get().strip(), self.ats_reviewer.get().strip()
         profile = self.ats_profile_path.get().strip()
 
         def task(w: Worker) -> None:
             results = system_checks.run(
                 groups, cancelled=w.cancelled, base_url=base_url, sec_email=sec_email,
-                judge=judge, writer=writer, profile_path=profile,
+                judge=judge, writer=writer, reviewer=reviewer, profile_path=profile,
                 on_result=lambda r: self._ui(lambda r=r: self._add_check_result(r)))
             bad = [r for r in results if r.status in ("fail", "warn")]
             w.log(f"checks: {len(results)} run, "
@@ -2872,13 +2874,11 @@ class App(tk.Tk):
         self._pf_syn_running = True
         if self._pf_section == "words":
             self._pf_show_words()             # the note says the lookup is running
-        base_url = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
-        judge = self.ats_model.get().strip() or DEFAULT_LOCAL_MODELS
         log = lambda m: self._ui(lambda m=m: self.log(m))
 
         def work():
             try:
-                skill_bank.add_model_synonyms(base_url, judge, log)
+                skill_bank.add_model_synonyms(log)
             finally:
                 def done():
                     self._pf_syn_running = False
@@ -3340,7 +3340,7 @@ class App(tk.Tk):
     }
 
     def _panel_ats(self, f) -> None:
-        # Judge, writer, server and profile are set once under Settings; here only
+        # Models and profile are set once under Settings; here only
         # what changes from job to job.
         # ── job description ───────────────────────────────────────────────
         ttk.Label(f, text="Paste the job description, or double-click a job under Jobs.",
@@ -3378,13 +3378,11 @@ class App(tk.Tk):
         self.ats_style = tk.StringVar(value="both")
         ttk.Combobox(opts, textvariable=self.ats_style, values=["ats", "styled", "both"],
                      width=7, state="readonly").grid(row=0, column=3, padx=(6, 16), **pad)
-        self.ats_review = tk.BooleanVar(value=True)
         self.ats_cover = tk.BooleanVar(value=True)
-        self.ats_compile = tk.BooleanVar(value=False)
+        self.ats_compile = tk.BooleanVar(value=True)
         checks_row = ttk.Frame(opts)
         checks_row.grid(row=1, column=0, columnspan=4, **pad)
-        for text, var in (("Cover letter", self.ats_cover), ("Review plan first", self.ats_review),
-                          ("Compile PDF", self.ats_compile)):
+        for text, var in (("Cover letter", self.ats_cover), ("Compile PDF", self.ats_compile)):
             ttk.Checkbutton(checks_row, text=text, variable=var).pack(side="left", padx=(0, 14))
         ttk.Label(opts, text="Recruiter name").grid(row=2, column=0, **pad)
         self.ats_recruiter = tk.StringVar()
@@ -3416,100 +3414,6 @@ class App(tk.Tk):
 
     # ── ATS helpers ──────────────────────────────────────────────────────────
 
-    def _approve_plan(self, prepared):
-        """Called on the worker thread between planning and writing: shows the
-        plan on the Tk thread and blocks until the user approves or cancels."""
-        done = threading.Event()
-        box = {"result": None}
-        self._ui(lambda: self._show_plan_dialog(prepared, box, done))
-        while not done.wait(0.2):
-            if self.worker and self.worker.cancelled.is_set():
-                self._ui(lambda: getattr(self, "_plan_dlg", None) and self._plan_dlg.destroy())
-                return None
-        return box["result"]
-
-    def _show_plan_dialog(self, prepared, box, done) -> None:
-        dlg = tk.Toplevel(self)
-        dlg.after(20, lambda d=dlg: self._dark_title_bar(d))
-        self._plan_dlg = dlg
-        dlg.title("Review the tailoring plan")
-        dlg.transient(self)
-        dlg.geometry("820x620")
-        f = ttk.Frame(dlg, padding=12)
-        f.pack(fill="both", expand=True)
-        # buttons first, pinned to the bottom, so a small window never hides them
-        btns = ttk.Frame(f)
-        btns.pack(side="bottom", fill="x", pady=(8, 0))
-
-        reqs = prepared["requirements"]
-        if reqs:
-            req = [r for r in reqs if r["priority"] == "required"]
-            head = (f"Required skills met: {sum(r['status'] in ('have', 'alternative') for r in req)}/{len(req)}"
-                    f"   ·   gaps are listed, never added to your CV")
-        else:
-            head = "Job requirements could not be read; using keyword matching only."
-        ttk.Label(f, text=head, font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
-        # A missing degree or language level can rule the application out on its own,
-        # so it is shown before anything is written.
-        for w in prepared["keywords"].get("hard", []):
-            ttk.Label(f, text=f"⚠ {w[0].upper()}{w[1:]}", foreground=self.BAD,
-                      wraplength=780, justify="left").pack(anchor="w", pady=(2, 0))
-
-        cols = ("status", "priority", "skill", "proof")
-        tree = ttk.Treeview(f, columns=cols, show="headings", height=9)
-        for c, w in zip(cols, (90, 75, 200, 410)):
-            tree.heading(c, text=c.title())
-            tree.column(c, width=w, anchor="w", stretch=c == "proof")
-        order = {"gap": 0, "likely": 1, "alternative": 2, "have": 3}
-        for r in sorted(reqs, key=lambda r: (r["priority"] != "required", order[r["status"]])):
-            status = {"have": "✓ have", "alternative": "✓ either/or", "likely": "? check",
-                      "gap": "✗ gap"}[r["status"]]
-            tree.insert("", "end", values=(status, r["priority"], r["skill"],
-                                           (r["evidence"][0] if r["evidence"] else "—")[:110]))
-        tree.pack(fill="x", pady=(6, 10))
-
-        ttk.Label(f, text="Bullets the model may rephrase (only around keywords they already "
-                          "contain - untick to keep a bullet word for word):").pack(anchor="w")
-        wrap = ttk.Frame(f)
-        wrap.pack(fill="both", expand=True, pady=(4, 8))
-        canvas = tk.Canvas(wrap, highlightthickness=0)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
-        vars_ = []
-        last_job = None
-        for item in prepared["plan"]:
-            if item["job"] != last_job:
-                ttk.Label(inner, text=f"{item['title']} @ {item['employer']}",
-                          font=("TkDefaultFont", 9, "bold")).pack(anchor="w", pady=(6, 0))
-                last_job = item["job"]
-            v = tk.BooleanVar(value=item["edit"])
-            words = ", ".join(item["keep"] + [a for _o, a in item["pairs"]])
-            text = item["text"] if len(item["text"]) < 110 else item["text"][:107] + "..."
-            cb = ttk.Checkbutton(inner, variable=v,
-                                 text=f"{text}" + (f"   [{words}]" if words else "   (no job keywords)"))
-            if not item["edit"]:
-                cb.state(["disabled"])
-            cb.pack(anchor="w")
-            vars_.append((item, v))
-
-        def finish(ok: bool) -> None:
-            if ok:
-                for item, v in vars_:
-                    item["edit"] = item["edit"] and v.get()
-                box["result"] = prepared
-            done.set()
-            dlg.destroy()
-
-        ttk.Button(btns, text="Cancel", command=lambda: finish(False)).pack(side="right")
-        ttk.Button(btns, text="Write CV", style="Run.TButton",
-                   command=lambda: finish(True)).pack(side="right", padx=6)
-        dlg.protocol("WM_DELETE_WINDOW", lambda: finish(False))
-
     def _ats_detect(self) -> None:
         try:
             base = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
@@ -3523,9 +3427,8 @@ class App(tk.Tk):
             self.log(f"[ATS] Ollama models: {', '.join(models)}")
         else:
             self.log("[ATS] Ollama is running but has no models; run `ollama pull <model>`.")
-        # the judge and writer as entered, against what is downloaded
-        wanted = [m.strip() for m in f"{self.ats_model.get()},{self.ats_writer.get()}".split(",")
-                  if m.strip()]
+        # the judge as entered, against what is downloaded
+        wanted = [m.strip() for m in self.ats_model.get().split(",") if m.strip()]
         missing = [m for m in dict.fromkeys(wanted) if not any(_same_model(m, h) for h in models)]
         if missing:
             messagebox.showwarning(
@@ -3534,7 +3437,7 @@ class App(tk.Tk):
                 + "\n\nDownload them in a terminal:\n\n"
                 + "\n".join(f"ollama pull {m}" for m in missing))
         else:
-            self.log("[ATS] The judge and the letter writer are both downloaded.")
+            self.log("[ATS] The local judge model is downloaded.")
 
     def _ats_browse_profile(self) -> None:
         path = filedialog.askopenfilename(
@@ -3558,11 +3461,9 @@ class App(tk.Tk):
 
     def _related_skills(self, force: bool = False) -> None:
         """Look up search keywords related to the profile's skills in the background
-        (ESCO + the judge model) when the skills changed since the last lookup; see
+        (ESCO + Claude) when the skills changed since the last lookup; see
         fit_score.py. Shown under Daily sweep -> Suggested keywords."""
         path = self.ats_profile_path.get().strip() or str(default_profile_path())
-        base_url = self.ats_base_url.get().strip() or DEFAULT_BASE_URL
-        judge = self.ats_model.get().strip() or DEFAULT_LOCAL_MODELS
         log = lambda m: self._ui(lambda m=m: self.log(m))
         if force:
             try:
@@ -3571,9 +3472,9 @@ class App(tk.Tk):
                 self.log(f"[skills] Cannot read {path}: {exc}")
                 return
             threading.Thread(target=fit_score.refresh_related, daemon=True, name="related-skills",
-                             args=(profile, base_url, judge, log, True)).start()
+                             args=(profile, log, True)).start()
         else:
-            fit_score.refresh_related_in_background(path, base_url, judge, log)
+            fit_score.refresh_related_in_background(path, log)
 
     def _watch_profile(self) -> None:
         """Every 2 minutes: if profile.json was saved since the last look, refresh the
@@ -3719,34 +3620,22 @@ class App(tk.Tk):
 
         region    = self.ats_region.get()
         style     = self.ats_style.get()
-        model     = self.ats_model.get().strip()
-        writer    = self.ats_writer.get().strip()
+        writer    = self.ats_writer.get().strip() or ats_claude.WRITER_MODEL
+        reviewer  = self.ats_reviewer.get().strip() or ats_claude.REVIEWER_MODEL
         recruiter = self.ats_recruiter.get().strip()
         notes     = self.ats_notes.get("1.0", "end").strip()
         compile_  = self.ats_compile.get()
         cover     = self.ats_cover.get()
-        review    = self.ats_review.get()
-        base_url  = self.ats_base_url.get().strip() or None   # read here, not in the worker
         out_root  = outputs_dir()
 
         def task(w: Worker) -> None:
             try:
                 w.log(f"[ATS] Region={region}  Style={style}")
-                pkg, out = ats_run(
-                    jd, region,
-                    profile_path=Path(profile_path),
-                    outputs_root=out_root,
-                    style=style,
-                    recruiter=recruiter,
-                    notes=notes,
-                    model=model,
-                    writers=writer,
-                    base_url=base_url,
-                    compile_pdf=compile_,
-                    cover=cover,
-                    approve=self._approve_plan if review else None,
-                    log=lambda m: w.log(f"[ATS] {m}"),
-                )
+                pkg, out = ats_claude.generate(
+                    jd, region, Path(profile_path), out_root, style=style, cover=cover,
+                    compile_pdf=compile_, recruiter=recruiter, notes=notes, writer=writer,
+                    reviewer=reviewer, log=lambda m: w.log(f"[ATS] {m}"),
+                    cancelled=w.cancelled.is_set)
                 score = pkg["keywords"]["score"]
                 reqs = pkg.get("requirements") or []
                 if reqs:
@@ -3778,9 +3667,8 @@ class App(tk.Tk):
         self.progress.start(12)
         self.cancel_btn.configure(state="normal")
         self.status.set("ATS Tailor running…")
-        self.log("[ATS] Generation started — the model only rewords your experience bullets"
-                 + (" and writes the cover letter" if cover else "")
-                 + "; expect 2-6 minutes with the default models. The window will not freeze.")
+        self.log("[ATS] Generation started: Claude writes, reviews and revises. Your profile "
+                 "and this ad are sent to Anthropic. The window will not freeze.")
 
     def _country_grid(self, parent, row: int, col: int, codes, preset) -> dict:
         frame = ttk.Frame(parent)
@@ -4433,7 +4321,7 @@ class App(tk.Tk):
 def ats_headless(argv: list) -> int:
     """`JobsearchAssistant.exe --ats JOB.txt [--region DE]`: the CV tab's Generate
     without the window, with the tab's defaults (both CV styles, cover letter,
-    no PDF compile, plan accepted as proposed) and the tab's profile lookup.
+    compiled PDFs) and the tab's profile lookup.
     The .exe has no console, so the log also goes to ats_headless.log in the
     data folder."""
     import argparse
@@ -4441,9 +4329,8 @@ def ats_headless(argv: list) -> int:
     p.add_argument("--ats", required=True, metavar="JOB_TEXT_FILE")
     p.add_argument("--region", default=DEFAULT_REGION)
     p.add_argument("--profile", default=None)
-    # "modelA,modelB": the first judges, every listed model drafts the cover letter
-    p.add_argument("--model", default=DEFAULT_LOCAL_MODELS)
-    p.add_argument("--writer", default=DEFAULT_WRITER)
+    p.add_argument("--writer", default=ats_claude.WRITER_MODEL)
+    p.add_argument("--reviewer", default=ats_claude.REVIEWER_MODEL)
     args, _ = p.parse_known_args(argv)
     log_file = data_dir() / "ats_headless.log"
     with open(log_file, "w", encoding="utf-8") as fh:
@@ -4455,11 +4342,10 @@ def ats_headless(argv: list) -> int:
             log(f"[ATS] Profile: {profile}" + ("  (WARNING: the copy packed into the .exe)"
                                                if is_bundled_copy(profile) else ""))
             jd = Path(args.ats).read_text(encoding="utf-8")
-            pkg, out = ats_run(jd, args.region, profile_path=profile,
-                               outputs_root=outputs_dir(), style="both",
-                               cover=True, compile_pdf=False, backend=DEFAULT_BACKEND,
-                               model=args.model, writers=args.writer,
-                               log=lambda m: log(f"[ATS] {m}"))
+            pkg, out = ats_claude.generate(jd, args.region, profile, outputs_dir(),
+                                           compile_pdf=True, writer=args.writer,
+                                           reviewer=args.reviewer,
+                                           log=lambda m: log(f"[ATS] {m}"))
             log(f"[ATS] Done: {out}")
             return 0
         except Exception:  # noqa: BLE001 - report everything in the log file

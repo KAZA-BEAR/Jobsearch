@@ -672,6 +672,51 @@ placeholder profile such as the example above instead of your real one.
 
 ## Recent changes
 
+**December 2026**
+- **The CV tab now uses Claude** to write and review (`ats_claude.py`): draft, review by a second
+  Claude as the hiring manager, revision. It needs Claude Code installed and signed in
+  (`irm https://claude.ai/install.ps1 | iex`, then `claude` and `/login`), runs on your Claude
+  plan, and sends your profile and the ad to Anthropic. Models: Settings (`opus` writes,
+  `sonnet` reviews). "Review plan first" and the example drop-downs are gone from the tab.
+  `--ats` on the command line uses Claude too (`--writer`, `--reviewer`).
+- **Also with Claude:** the requirements table and recruiter message in each output, and the
+  "Pipeline" health checks. Keyword lookups send several words per question.
+- **Related search keywords and profile-word synonyms also come from Claude** (`haiku`). The
+  local model is left for Screen documents' deep AI check, which needs token probabilities that
+  Claude does not give out.
+- **`/apply` in Claude Code**: `/apply <ad, file or link>` has Claude check eligibility, write the
+  CV and letter from `profile.json`, have a second agent review them as a hiring manager, and
+  render PDFs with the app's layout (`apply_render.py`). It sends your profile to Anthropic and
+  uses your Claude plan. Workflow adapted from ai-job-search (MIT, (c) 2026 Mads Lorentzen and
+  contributors).
+- **English letter and CV summary composed in a fixed plan** (`ats_compose.py`): the code
+  picks the work closest to the job; the models only word single pieces, each checked
+  against its fact. The letter names the problem in the ad that fits, says which named
+  tools or sensors you have not worked with, and ends with when you finish, relocation
+  and languages. If fewer than two work lines exist, the older writer is used.
+  The motivation names the problem and your closest research interest. The CV summary
+  gives your finishing date and the ad's own words for what your profile shows.
+  Work sentences are linked by place, date and kind of work, all read from the profile.
+  A last step has the writer rewrite each paragraph in a less scripted voice (up to three
+  rounds, a few minutes). A rewrite is used only if it keeps every fact, adds none, and
+  scores better on set phrases, style notes and how guessable the wording is.
+- **One reading of each ad, no keyword lists per field**: the writer model reads the ad beside
+  your whole work history and names the posting, its subject in English, the hard part, what
+  you have not done yet and a first step, and scores each line of work on its own. Each
+  sentence is checked before use; your tools the ad names count as requirements you meet.
+- **You choose the letter's examples**: with "Review plan first" ticked, the review window
+  shows the four pieces of work picked for the English letter; change or leave out any.
+- **CV ordered for the job**: skills the ad names come first, and experience bullets,
+  projects and courses are sorted by closeness to the ad. A "looking for ..." sentence
+  in the profile summary is left out. Nothing is added or reworded by this.
+- **Cover letter**: sentences starting "Furthermore," or "Also" are no longer cut as
+  pointing at the wrong example. A motivation sentence that only repeats the job title is
+  rewritten from the ad (or removed), the "glad to talk in an interview" closing is kept,
+  and "applying for Master Thesis: X" reads "applying for the master thesis on X".
+- **Contact and address**: a contact named in the middle of a long line is found
+  ("Mrs. Lisa Schäfer Recruiting +49 ..."), "Stuttgart, DE, 70569" prints as
+  "70569 Stuttgart", and a long contact line in the styled letter is shrunk to fit.
+
 **November 2026**
 - **Screen documents** page: ATS view and AI-likeness of any CV or letter (see
   [Features](#features)). Sources: GLTR (Gehrmann et al. 2019), GPTZero's burstiness,

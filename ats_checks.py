@@ -147,6 +147,10 @@ def parse_header(job_description: str) -> dict:
         if m:
             key = {"position": "role", "company": "company", "location": "city"}[m.group(1).lower()]
             meta[key] = m.group(2).strip()
+    # feed form "Stuttgart, DE, 70569" -> the address form "70569 Stuttgart"
+    meta["city"] = re.sub(r"^([^,]+),\s*[A-Z]{2},\s*(\d{4,5})$", r"\2 \1", meta["city"])
+    meta["city"] = re.sub(r"^([^,]+),(?:\s*[^,\d]+,)*\s*(?:DE|Germany|Deutschland)$", r"\1",
+                          meta["city"])
     return meta
 
 
@@ -411,7 +415,7 @@ def or_groups(job_description: str) -> list[str]:
     # Over 250 characters it is not one list item but unsplit text: the DLR ad's
     # whole profile section, read as one "A or B" line, made "Linux kernel
     # development" count as met "via Python programming".
-    return [l.strip() for l in re.split(r"[\n•;]|(?<=[.!?])\s+", text)
+    return [l.strip() for l in re.split(r"[\n•;]|(?<=[.!?])\s+|\bas well as\b|\bsowie\b", text)
             if len(l.strip()) <= 250
             and re.search(r"\band/or\b|\bor\b|\boder\b|\bbzw\.?|at least one|one of the following|"
                           r"mindestens (ein|eine|einem|einer)\b", l, re.I)]
@@ -431,12 +435,18 @@ _STUDIES_DONE = re.compile(
     r"studium\s+erfolgreich\s+abgeschlossen)", re.I)
 
 
+_STILL_STUDYING = re.compile(r"\s*(studies\b|student\b|programme?\b)", re.I)
+
+
 def degree_warning(job_description: str, profile: dict) -> str:
     """A warning when the ad requires a (completed) master's degree and the
     profile's master's is still in progress - the one requirement that can
     disqualify an application outright, which the skill list never covers."""
     body = jd_excerpt(job_description, limit=20_000)
-    m = _MASTER_REQ.search(body) or (_DOCTORAL.search(body) and _STUDIES_DONE.search(body))
+    m = next((x for x in _MASTER_REQ.finditer(body)
+              if not _STILL_STUDYING.match(body[x.end():])
+              and not re.search(r"\b(pursuing|enrolled in|studying)\b[^.\n]{0,20}$",
+                                body[:x.start()], re.I)), None) or (_DOCTORAL.search(body) and _STUDIES_DONE.search(body))
     if not m:
         return ""
     # "A completed university degree (Master's / Bachelor's)" (DLR ad): a finished
@@ -2073,6 +2083,12 @@ _NOT_PERSON = re.compile(r"\b(institute?|institut|gmbh|ag|se|inc|ltd|university|
 _PHONE_OR_MAIL = re.compile(r"(?:\+|\b0)\d[\d\s/()-]{6,}\d|\b[\w.+-]+@[\w-]+\.\w+")
 
 
+# a question cue, a name without a form of address, then a phone number or address
+_ASK_NAME = re.compile(rf"(?i:fragen|questions|contact|ansprechpartner(?:in)?)[^:.!?]{{0,60}}:\s*"
+                       rf"({_NAME_PART}(?:\s+(?:{_PARTICLE}\s+)?{_NAME_PART}){{1,2}})"
+                       rf"(?=\s*\|?\s*(?:\+|0\d|[\w.+-]+@))")
+
+
 def contact_person(job_description: str) -> str:
     """The person the ad names as its contact, recruiting/HR first; "" when it names
     none. A name counts when it stands on a line of its own next to a role line
@@ -2097,7 +2113,33 @@ def contact_person(job_description: str) -> str:
             found.append((0, i, line))
         elif _CONTACT_CUE.search(before) or _PHONE_OR_MAIL.search(after):
             found.append((1, i, line))
+    if not found:
+        # A pasted ad can be one long line: "... what happens next. Mrs. Lisa Schäfer
+        # Recruiting +49 711 ... lisa.schaefer@..." (Fraunhofer, 2026-12-23). The
+        # form of address is required here: without it any two capitalised words
+        # before a phone number would pass for a name.
+        for i, line in enumerate(lines):
+            for m in _INLINE_CONTACT.finditer(line):
+                name = m.group(1)
+                after = line[m.end():m.end() + 80]
+                if _NOT_PERSON.search(name):
+                    continue
+                if _HR_ROLE.match(after.lstrip(" ,|-–(")):
+                    found.append((0, i, name))
+                elif _PHONE_OR_MAIL.search(after):
+                    found.append((1, i, name))
+    if not found:
+        for i, line in enumerate(lines):
+            m = _ASK_NAME.search(line)
+            if m and not _NOT_PERSON.search(m.group(1)):
+                found.append((1, i, m.group(1)))
     return min(found)[2] if found else ""
+
+
+_INLINE_CONTACT = re.compile(
+    rf"(?<!\w)((?:(?:Frau|Herr|Mrs\.?|Ms\.?|Mr\.?)\s+)(?:(?:Prof\.|Dr\.(?:-Ing\.)?)\s+)?"
+    rf"{_NAME_PART}(?:\s+(?:{_PARTICLE}\s+)?{_NAME_PART}){{1,2}}?)"
+    rf"(?=\s*(?:[,|(–-]|\+|\d|[\w.+-]+@|(?:Recruit|Talent|Human|HR|People|Personal|Hiring)))")
 
 
 # "There, I was with teams across different domains to create a robot platform": the
@@ -2523,7 +2565,7 @@ def _root(base_url: str) -> str:
 
 
 def token_ranks(text: str, model: str, base_url: str = "", progress=None, cancelled=None,
-                max_chars: int = 4000) -> dict:
+                max_chars: int = 4000, num_ctx: int = 2048) -> dict:
     """GLTR on Ollama: for each position, is the real next token the model's top
     guess, in its top 10, or outside its top 20? Returns shares and a perplexity
     estimate. Text past max_chars is skipped (about 40 s per 4000 characters)."""
@@ -2539,7 +2581,7 @@ def token_ranks(text: str, model: str, base_url: str = "", progress=None, cancel
         try:
             r = s.post(url, json={"model": model, "prompt": prose[:pos], "raw": True, "stream": False,
                                   "think": False, "logprobs": True, "top_logprobs": 20,
-                                  "options": {"num_predict": 1, "temperature": 0, "num_ctx": 2048},
+                                  "options": {"num_predict": 1, "temperature": 0, "num_ctx": num_ctx},
                                   "keep_alive": "10m"}, timeout=300)
         except requests.exceptions.ConnectionError:
             # the raw urllib3 retry message reached the screen (2026-11-29)

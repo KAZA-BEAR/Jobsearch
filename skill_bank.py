@@ -30,7 +30,7 @@ One section per former module (merged on 2026-12-08):
                  degree, Masterstudium), English <-> German names ("Mechatronics" ->
                  Mechatronik), fit_score's aliases ("ROS2" -> ROS 2) and spelling variants
                  ("Cyber-Physical" -> "Cyber Physical", "&" -> "and")
-      model      the local judge model's synonyms, looked up in the background; skipped
+      model      Claude's synonyms, looked up in the background; skipped
                  (and retried next time) when no model is running
 
     The word bank (skill_bank.py) counts a profile skill in an ad under all of these
@@ -889,7 +889,7 @@ def write(bank: list[dict], used: int, total: int, out_dir: Path,
         lines += ["# Your profile's words and synonyms", "",
                   "Added from profile.json each time it changes (Profile page). An ad naming any of "
                   "these names counts as naming the word. Built-in = fixed abbreviation and "
-                  "English/German tables; model = the local judge model.", "",
+                  "English/German tables; model = Claude.", "",
                   "| Word | Type | Added | Synonyms (built-in) | Synonyms (model) |", "|---|---|---|---|---|"]
         lines += [f"| {r['word']} | {r['type']} | {r['added'] or '-'} | {', '.join(r['builtin']) or '-'} | "
                   f"{', '.join(r['model']) or ('-' if r['model_done'] else 'pending')} |" for r in words]
@@ -1122,35 +1122,25 @@ def builtin_synonyms(word: str, kind: str = "") -> list[str]:
 # One word per call: asked for 10 at once, both local models (qwen3.5:4b, gemma4:12b)
 # dropped or renamed items, and the first loose prompt gave neighbours, not synonyms
 # ("M.Sc" -> "B.Sc", "MATLAB" -> "Octave", "Linux" -> "Fedora", 2026-12-08).
-SYN_PROMPT = """You are building a synonym list for matching a CV against job adverts.
-For the item below, give only names that refer to EXACTLY the same thing, so that an
-advert using that name is asking for this exact item:
-- the full form of an abbreviation, or the abbreviation of a full name
-- the German name (or English name, if the item is German)
-- a common alternative spelling or a renamed version of the same product
+SYN_PROMPT = """These words come from a CV and are matched against job adverts. For each, list
+the other names an advert would use for exactly the same thing: the full form or the
+abbreviation, the German (or English) name, a renamed version of the same product.
 
-NOT allowed (these are different things, even if related):
-- a broader category: "OpenCV" is not "computer vision"; "SolidWorks" is not "CAD software"; "Git" is not "version control"
-- a competitor, alternative or neighbouring tool: "MATLAB" is not "Octave" or "Simulink"; "Linux" is not "Fedora"
-- a sub-part, version or add-on: "Python" is not "Python 2"; "ROS2" is not "ROS2 Humble"
-- the item plus a generic word: not "ANSYS software", "SPI protocol", "Python code"
-- descriptions of the activity: not "board repair" for "PCB troubleshooting"
+Not synonyms: a broader category ("OpenCV" is not "computer vision"), a different or
+neighbouring tool ("MATLAB" is not "Simulink"), a version or add-on ("ROS2 Humble"), the word
+plus a generic one ("Python code"), a description of the activity.
 
-Most items have 0-2 valid synonyms. An empty list is the right answer when unsure.
+For example "SLAM": "Simultaneous Localization and Mapping"; "Control Systems":
+"Regelungstechnik", "control engineering"; "SolidWorks": none. An empty list is right when
+unsure. Return every number, with its list.
 
-Examples:
-- "SLAM" -> ["Simultaneous Localization and Mapping"]
-- "I2C" -> ["Inter-Integrated Circuit", "IIC"]
-- "Control Systems" -> ["Regelungstechnik", "control engineering"]
-- "SolidWorks" -> []
-- "MATLAB" -> []
-
-Item: "{item}" ({kind})
-
-Answer as JSON."""
-
-SYN_SCHEMA = {"type": "object", "required": ["synonyms"],
-              "properties": {"synonyms": {"type": "array", "items": {"type": "string"}}}}
+Words:
+{items}"""
+SYN_SCHEMA = {"type": "object", "required": ["items"], "properties": {"items": {
+    "type": "array", "items": {"type": "object", "required": ["number", "synonyms"], "properties": {
+        "number": {"type": "integer"},
+        "synonyms": {"type": "array", "items": {"type": "string"}}}}}}}
+SYN_BATCH = 20          # words in one question
 
 # Types the fixed tables cover better than the model: asked anyway, the 4B model gave
 # "B.Sc" and "Ph.D" for M.Sc and the single letter "E" for English.
@@ -1187,12 +1177,17 @@ def clean_synonyms(word: str, found) -> list[str]:
     return out[:5]
 
 
-def model_synonyms(word: str, kind: str, call) -> list[str]:
-    """Synonyms of one word from the local model. `call` is ats_pipeline.call_model
-    bound to a model."""
-    raw = call(SYN_PROMPT.format(item=word, kind=kind or "skill"), max_tokens=300,
-               schema=SYN_SCHEMA, temperature=0)
-    return clean_synonyms(word, json.loads(raw).get("synonyms"))
+def model_synonyms(words: list, call) -> dict:
+    """{word: synonyms} for [(word, type)]; words the answer left out are missing.
+    `call` is ats_claude.helper."""
+    listed = "\n".join(f"{n}. {w} ({k or 'skill'})" for n, (w, k) in enumerate(words, 1))
+    answer = json.loads(call(SYN_PROMPT.format(items=listed), schema=SYN_SCHEMA))
+    out = {}
+    for item in answer.get("items") or []:
+        if 1 <= item.get("number", 0) <= len(words):
+            word = words[item["number"] - 1][0]
+            out[word] = clean_synonyms(word, item.get("synonyms"))
+    return out
 
 
 # --------------------------------------------------------------- updating the bank
@@ -1239,20 +1234,16 @@ def pending_model_words() -> list[tuple[str, str]]:
             if not t.get("model_done")]
 
 
-def add_model_synonyms(base_url: str = None, model: str = None, log=print,
+def add_model_synonyms(log=print,
                        stop: threading.Event | None = None) -> int:
-    """Ask the local model for synonyms of the words that have none yet, one word per
-    call, saving every few words. Degrees and languages are marked done without a call
+    """Ask Claude for synonyms of the words that have none yet, several words per
+    call, saving after each. Degrees and languages are marked done without a call
     (NO_MODEL_TYPES). Returns how many words were looked up. A failure leaves the rest
     for next time."""
-    import ats_pipeline
+    import ats_claude
     todo = pending_model_words()
     if not todo:
         return 0
-    judge = (model or ats_pipeline.DEFAULT_LOCAL_MODELS).split(",")[0].strip()
-
-    def call(prompt, **kw):
-        return ats_pipeline.call_model(prompt, model=judge, base_url=base_url, timeout=300, **kw)
 
     def store(results: dict) -> None:
         with _WORDS_LOCK:
@@ -1265,30 +1256,27 @@ def add_model_synonyms(base_url: str = None, model: str = None, log=print,
                 own = {s.lower() for s in t.get("synonyms", {}).get("builtin", [])}
                 t.setdefault("synonyms", {})["model"] = [s for s in syns if s.lower() not in own]
                 t["model_done"] = True
-            data["model"] = judge
+            data["model"] = ats_claude.HELPER_MODEL
             _save_words(data)
 
     store({w: [] for w, k in todo if k in NO_MODEL_TYPES})
     todo = [(w, k) for w, k in todo if k not in NO_MODEL_TYPES]
     if not todo:
         return 0
-    log(f"[profile] Looking up synonyms for {len(todo)} profile word(s) with {judge}...")
-    done, results = 0, {}
-    for word, kind in todo:
+    log(f"[profile] Looking up synonyms for {len(todo)} profile word(s) with Claude...")
+    done = 0
+    for start in range(0, len(todo), SYN_BATCH):
         if stop is not None and stop.is_set():
             break
+        batch = todo[start:start + SYN_BATCH]
         try:
-            results[word] = model_synonyms(word, kind, call)
-        except Exception as exc:          # no server, model error, bad JSON: try next time
-            log(f"[profile] Synonym lookup stopped at '{word}' ({str(exc)[:120]}); built-in "
+            results = model_synonyms(batch, ats_claude.helper)
+        except Exception as exc:          # not signed in, no network: try next time
+            log(f"[profile] Synonym lookup stopped at '{batch[0][0]}' ({str(exc)[:120]}); built-in "
                 "synonyms are in place, the rest is retried next time.")
             break
-        done += 1
-        if len(results) >= 5:
-            store(results)
-            results = {}
-    if results:
         store(results)
+        done += len(results)
     if done:
         log(f"[profile] Model synonyms looked up for {done} word(s).")
     return done

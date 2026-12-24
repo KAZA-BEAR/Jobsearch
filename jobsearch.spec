@@ -31,6 +31,8 @@ a = Analysis(
         'job_sources',
         'ats_latex',
         'ats_pipeline',
+        'ats_claude',
+        'apply_render',
         'ats_checks',
         'ats_plan',
         'jobspy',               # imported only when a LinkedIn / Indeed search runs

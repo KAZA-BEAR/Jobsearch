@@ -459,7 +459,97 @@ def _entry(head: list, bullets: list) -> str:
                      + [f"- {b}" for b in bullets if b])
 
 
-def build_resume(profile: dict, experience_bullets: dict[int, list[str]]) -> dict:
+# "Currently looking for internship or ... full-time role." is for a profile page, not a
+# CV sent to one job (it went under a master thesis application, 2026-12-23).
+_JOB_SEEKING = re.compile(r"\b(?:looking|searching|seeking)\s+(?:for\b|an?\b|opportunit)", re.I)
+
+
+def _named_tools(profile: dict, job_text: str, requirements: list) -> list:
+    """Requirements for the profile's own tools that the ad names and the reading
+    missed: a German ad asking for "Python oder C++" gave only Robotics, ROS2 and AI."""
+    have = " | ".join(str(r.get("skill", "")) for r in requirements)
+    units = [f"{label}: {line}" for label, line in planning.evidence_units(profile)]
+    out = []
+    for tool in (i for items in (profile.get("skills") or {}).values() for i in items):
+        name = re.sub(r"\s*\(.*?\)", "", tool).strip()
+        if not name or len(name.split()) > 2 or _in_ad(name, have) or not _in_ad(name, job_text):
+            continue
+        proof = [u for u in units if _FACT_LINE.match(u) and _in_ad(name, u)][:1]
+        out.append({"skill": name, "priority": "preferred", "quote": name, "status": "have",
+                    "terms": [], "evidence": proof, "source": "profile"})
+    return out
+
+
+def _in_ad(term: str, job_text: str) -> bool:
+    """A skill the ad names: "ROS2", "C++" and "Nav2", as whole words."""
+    return bool(re.search(rf"(?<![\w+]){re.escape(term)}(?![\w+])", job_text, re.I))
+
+
+def _cv_order(role: str, requirements: list):
+    """Sort key for CV lines: how many requirements the line was found to prove, then
+    how many words it shares with the job title and requirement names. Ties keep the
+    profile's order. Ranked by every word of the ad, as the letter's facts are,
+    teaching went above the 4-DOF manipulator and safety paperwork above flight
+    testing (BMW embodied-AI internship, 2026-12-23)."""
+    generic = _relevance_stems("intern internship thesis master student working system "
+                               "support development design engineer team teams learning "
+                               "research data application long term operating operation")
+    wanted = _relevance_stems(" ".join(
+        [role or ""] + [str(r.get("skill", "")) for r in requirements])) - generic
+    proof = [_relevance_stems(e.partition(": ")[2]) for r in requirements
+             if r.get("status") in ("have", "likely") for e in r.get("evidence") or []]
+
+    def key(text: str) -> tuple:
+        own = _relevance_stems(text)
+        proves = sum(5 * len(own & p) >= 4 * len(own) for p in proof) if own else 0
+        return (-proves, -len(own & wanted))
+    return key
+
+
+def _for_job(profile: dict, job_text: str, role: str, requirements: list) -> dict:
+    """The profile in this job's order. Nothing is added or reworded: skills the ad
+    names come first, bullets, projects and courses are sorted by how close they are
+    to the job (ties keep the profile's order, and jobs stay newest first), and a
+    "looking for a job" sentence leaves the summary. Every CV had the same order,
+    whatever the ad asked for (Fraunhofer mapping thesis, 2026-12-23)."""
+    if not job_text:
+        return profile
+    order = _cv_order(role, requirements)
+    named = lambda item: _in_ad(item, job_text)
+    groups = [(cat, sorted(items, key=lambda i: not named(i)))
+              for cat, items in (profile.get("skills") or {}).items()]
+    groups.sort(key=lambda g: -sum(map(named, g[1])))
+
+    def best(lines):
+        return sorted(lines or [], key=order)
+
+    def project_order(p):
+        lines = [p.get("name", "")] + list(p.get("bullets") or [])
+        return min(map(order, lines))
+
+    sentences = re.split(r"(?<=[.!?])\s+", profile.get("profile_summary", ""))
+    return dict(
+        profile,
+        profile_summary=" ".join(s for s in sentences if not _JOB_SEEKING.search(s)),
+        skills=dict(groups),
+        # a project's bullets tell one story ("Created ...", then what came of it):
+        # only the projects move
+        projects=sorted(profile.get("projects") or [], key=project_order),
+        education=[dict(ed, coursework=[] if ed.get("status") == "discontinued"
+                        else best(ed.get("coursework")),
+                        research_interests=[] if ed.get("status") == "completed"
+                        else ed.get("research_interests"))
+                   for ed in profile.get("education") or []])
+
+
+def build_resume(profile: dict, experience_bullets: dict[int, list[str]], job_text: str = "",
+                 role: str = "", requirements=()) -> dict:
+    if job_text:
+        order = _cv_order(role, list(requirements))
+        experience_bullets = {
+            i: sorted(experience_bullets.get(i) or e.get("bullets") or [], key=order)
+            for i, e in enumerate(profile.get("experience") or [], 1)}
+        profile = _for_job(profile, job_text, role, list(requirements))
     exp = []
     for i, e in enumerate(profile.get("experience") or [], 1):
         exp.append(_entry([e.get("title"), e.get("employer"), e.get("location"),
@@ -711,13 +801,13 @@ def job_brief(job_description: str, meta: dict, requirements: list, profile: dic
 _LISTED = ("Skills:", "Education:")
 
 
-_ENTHUSIASM = re.compile(r"\b(eager|excited|passion\w*|motivat\w*|look forward|keen|"
+_ENTHUSIASM = re.compile(r"\b(eager|excited|passion\w*|motivat\w*|look forward|keen|would be glad|"
                          r"would welcome|thank you|hope to)\b", re.I)
 # The checker sometimes lists a sentence and then explains it is fine.
 # The checker sometimes flags a sentence while its own reason says the sentence is
 # supported (Qwen3-4B: "This is a restatement of a fact, not a new claim").
 _FINE_REASON = re.compile(r"(does not state|general enthusiasm|desire to learn|is fine|"
-                          r"not a (new )?claim|expresses (a )?(desire|interest|enthusiasm)|"
+                          r"not a (new )?claim|(expresses|describes|shows) (a )?(desire|interest|enthusiasm)|"
                           r"restate(ment|s)? (of )?(a |the )?facts?|is (stated|supported|listed) "
                           # "This is supported by facts." (no "the") deleted 3 true sentences
                           r"(in|by) (the )?facts|consistent with (the )?facts|matches (the )?facts|"
@@ -3247,7 +3337,7 @@ def _multi_draft(drafters, make, call, check, facts, log, profile, forbidden, dr
 
 
 # Sentences that lean on the one before them change meaning when moved.
-_ANAPHOR = re.compile(r"^\s*(this|these|that|those|it|there|they|such|in that role|"
+_LEANS_BACK = re.compile(r"^\s*(this|these|that|those|it|there|they|such|in that role|"
                       r"my work there|additionally|also|furthermore|moreover)\b", re.I)
 
 
@@ -3269,7 +3359,7 @@ def _merge_drafts(results: list, check, profile: dict, fact_lines: list, forbidd
             continue
         for s in (x for x in re.split(r"(?<=[.!?])\s+", r["text"].strip()) if x):
             stems = checks._content_stems(s)
-            if len(stems) < 4 or _ANAPHOR.match(s):
+            if len(stems) < 4 or _LEANS_BACK.match(s):
                 continue
             if any(len(stems & o) >= 0.6 * min(len(stems), len(o)) for o in seen if o):
                 continue                                   # says what the base says
@@ -3292,8 +3382,68 @@ def _merge_drafts(results: list, check, profile: dict, fact_lines: list, forbidd
     return "\n\n".join(" ".join(p) for p in paras), used
 
 
+_MOTIVE_START = re.compile(r"^(?:what (?:drew|draws|attracts|attracted|interests) me|"
+                           r"i (?:am|was) (?:particularly |especially )?(?:drawn|attracted|interested))", re.I)
+
+
+def _says_nothing(sentence: str, meta: dict) -> bool:
+    """A motivation sentence made of the job title, the employer and filler."""
+    named = " ".join(str(meta.get(k) or "") for k in ("role", "company"))
+    own = checks._content_stems(_MOTIVE.sub(" ", sentence))
+    filler = checks._content_stems("role position job work team group research company "
+                                   "drew attracted interested because about your their")
+    return len(own - checks._content_stems(named) - filler) < 2
+
+
+def _real_motive(letter: str, job_description: str, meta: dict, write, call, log) -> str:
+    """"What drew me to the role is the team's work on <the job title>." gives a
+    recruiter no reason (Fraunhofer, three runs on 2026-12-23, also with the letter
+    prompt forbidding it). Ask once more for that sentence alone; it must name
+    something from the ad that the ad backs, else the empty sentence is removed."""
+    sentences = [s for para in letter.split("\n\n") for s in re.split(r"(?<=[.!?])\s+", para)]
+    motives = [s for s in sentences if _MOTIVE_START.match(s)]
+    # none at all: the clean-up cut a sentence of ad marketing (BMW, 2026-12-23)
+    missing = not motives and bool(letter.strip())
+    for sentence in ([sentences[0]] if missing else motives):
+            if not (missing or _says_nothing(sentence, meta)):
+                continue
+            new = ""
+            try:
+                raw = _preclean(write(
+                    "From the job advertisement below, pick the ONE most specific technical "
+                    "problem the person in this role will work on. Write ONE sentence of at "
+                    "most 30 words that starts with \"What drew me to the role is the problem "
+                    "of\". Use your own words, say only what the advertisement says, do not "
+                    "repeat the job title and say nothing about the candidate. Name the "
+                    "concrete system, method or data; no words like innovative, solutions or "
+                    "cutting-edge.\n\n"
+                    + checks.jd_excerpt(job_description, limit=2200), max_tokens=120))
+                first = re.split(r"(?<=[.!?])\s+", " ".join(raw.split()).strip(' "'))[0]
+                if (_MOTIVE_START.match(first) and not _says_nothing(first, meta)
+                        and len(first.split()) <= 40
+                        and not re.search(r"innovativ|solutions|cutting.edge|world.leading", first, re.I)
+                        and not checks.reader_or_ad_copy(first, job_description)
+                        and _backed_by_ad(first, job_description, call)):
+                    new = first
+            except PipelineError as e:
+                log(f"Could not rewrite the motivation sentence: {e}")
+            if missing:
+                log("The letter had no motivation sentence; "
+                    + ("added one from the ad." if new else "none could be backed by the ad."))
+                return letter.replace(sentence, f"{sentence} {new}", 1) if new else letter
+            log("The motivation sentence only repeated the job title; "
+                + ("rewrote it from the ad." if new else "removed it."))
+            return re.sub(r"  +", " ", letter.replace(sentence, new)).replace(" \n", "\n")
+    return letter
+
+
+# "applying for Master Thesis: Long-term ..." reads as a pasted label
+_THESIS_LABEL = re.compile(r"\b(appl(?:y|ying) for|application for) (?:the )?"
+                           r"(?:master(?:'s|\u2019s)? thesis|masterarbeit)\s*[:\u2013-]\s*", re.I)
+
+
 def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forbidden=(),
-                requirements=(), meta=None, drafters=None):
+                requirements=(), meta=None, drafters=None, chosen=None):
     """Optional cover letter + recruiter message: written from the proven facts only,
     shape-checked and retried once, then fact-checked (unsupported sentences are
     deleted). `forbidden` are unmet-requirement terms: mentioning one as a skill
@@ -3418,6 +3568,17 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
              checks.letter_problems, None)):
         best, best_problems, drafts, built = None, [], [], False
         cite_removed = []
+        if field == "cover_letter" and lang == "en":
+            import ats_compose          # imports this module, so not at the top
+            log("Writing the cover letter...")
+            composed = ats_compose.letter(profile, job_description, meta, list(requirements),
+                                          write, call, log, chosen=chosen)
+            if composed:
+                style = checks.predictability(composed, {})
+                style["problems"] = checks.style_problems(composed)
+                style["built_from_profile"] = False
+                results[field], results[f"{field}_style"] = composed, style
+                continue
         multi = field == "cover_letter" and drafters and len(drafters) > 1
         for attempt in (() if multi else (1, 2)):
             log(f"Writing the {field.replace('_', ' ')} (attempt {attempt})...")
@@ -3593,8 +3754,12 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
             best = _join_split_bullets(_plain_phrasing(best, profile), profile)
             best = _true_sequence(_resolve_deictics(best, profile), profile)
             best = _vary_place_starts(best, profile)
+            if lang == "en" and not built:
+                best = _real_motive(best, job_description, meta or {}, write, call, log)
         results[field] = _polish_prose(_true_role(_true_names(best, profile),
                                                   (meta or {}).get("role", ""))) if best else best
+        if lang == "en" and results[field]:
+            results[field] = _THESIS_LABEL.sub(r"\1 the master thesis on ", results[field])
         issues += best_problems
     results["factcheck_removed"] = removed_all
     results, issues = _unprotect(results), _unprotect(issues)
@@ -3602,6 +3767,9 @@ def write_texts(profile, job_description, lang, gaps, recruiter, call, log, forb
         if results.get(field):
             results[field] = _title_noun(results[field], _unprotect((meta or {}).get("role", "")),
                                          company)
+            # "applying for Intern Embodied AI ... position" lacks its article
+            results[field] = re.sub(r"\b(apply(?:ing)? for) (?=(?:Intern|Internship|Working Student)\b"
+                                    r"[^.]*\bposition\b)", r"\1 the ", results[field])
     _ABBREV["toks"] = []
     return results, issues
 
@@ -3716,8 +3884,8 @@ def build_report(pkg: dict, region) -> str:
     if kw["reasons"]:
         L += ["**Watch out:** " + "; ".join(kw["reasons"]), ""]
     L += ["## What was generated", *[f"- {n}" for n in pkg["experience_notes"]]]
-    L += ["- Everything else (contact, summary, skills, projects, education, languages) "
-          "is taken unchanged from profile.json.", ""]
+    L += ["- The CV summary is put together for this job from your profile; skills, projects "
+          "and courses are ordered for it. Contact and languages are unchanged.", ""]
     styles = [(f, pkg.get(f"{f}_style")) for f in ("cover_letter", "recruiter_message")]
     if any(s for _f, s in styles):
         L += ["## Writing style",
@@ -3951,6 +4119,7 @@ def prepare(job_description: str, region_code: str, profile_path: Path = None,
     reqs = planning.extract_requirements(job_description, call, log)
     reqs = planning.analyse_gaps(profile, reqs, call, log, job_description,
                                  embed_url=base_url or DEFAULT_BASE_URL) if reqs else []
+    reqs += _named_tools(profile, job_description, reqs)
     plan = planning.make_plan(profile, job_description, reqs, lang, jd_lang)
     log(f"Plan: {sum(p['edit'] for p in plan)} of {len(plan)} bullets contain keywords "
         "the job asks for; the rest stay as written.")
@@ -4055,6 +4224,19 @@ def run(job_description: str, region_code: str, profile_path: Path = None,
     prepared = prepare(job_description, region_code, profile_path, recruiter, notes, model,
                        api_key, backend, base_url, max_tokens, log, writers)
     if approve is not None:
+        if cover and prepared["lang"] == "en":
+            import ats_compose          # imports this module, so not at the top
+            log("Choosing the work examples for the letter...")
+            writer = (prepared.get("drafters") or [None])[0]
+            chosen = ats_compose.pick_facts(
+                prepared["profile"], job_description,
+                re.sub(_GENDER_TAG, "", prepared["meta"].get("role") or "").strip(),
+                prepared["requirements"], plan=ats_compose.brief(
+                    prepared["profile"], job_description,
+                    lambda prompt, **kw: prepared["call"](
+                        prompt, use_model=writer,
+                        **{"temperature": WRITER_TEMPERATURE, **kw})))
+            prepared["letter_facts"] = chosen
         waited = time.monotonic()
         prepared = approve(prepared)
         log.paused += time.monotonic() - waited      # your review time is not run time
@@ -4075,7 +4257,7 @@ def run(job_description: str, region_code: str, profile_path: Path = None,
                  "company": meta["company"], "city": meta["city"],
                  "recipient": recruiter or "Hiring Manager",
                  "date": date.today().isoformat()},
-        "resume": build_resume(profile, bullets),
+        "resume": build_resume(profile, bullets, job_description, meta["role"], reqs),
         "keywords": kw,
         "requirements": reqs,
         "experience_notes": exp_notes,
@@ -4084,6 +4266,15 @@ def run(job_description: str, region_code: str, profile_path: Path = None,
         "cover_letter": "",
         "recruiter_message": "",
     }
+    if lang == "en":
+        import ats_compose
+        writer = (prepared.get("drafters") or [None])[0]
+        made = ats_compose.summary(
+            profile, job_description, meta["role"], reqs,
+            lambda prompt, **kw: call(prompt, use_model=writer, **kw), call,
+            chosen=prepared.get("letter_facts"))
+        if made:
+            pkg["resume"]["summary"] = made
     cov = planning.coverage(reqs) if reqs else None
     if cover and cov and cov["required"] >= 3 and cov["required_have"] + cov["preferred_have"] == 0:
         log("Skipping the cover letter and recruiter message: your profile meets none of "
@@ -4099,7 +4290,8 @@ def run(job_description: str, region_code: str, profile_path: Path = None,
         gap_names = [r["skill"] for r in gap_names][:3]
         texts, text_issues = write_texts(profile, job_description, lang, ", ".join(gap_names),
                                          recruiter, call, log, forbidden, reqs, meta,
-                                         drafters=prepared.get("drafters"))
+                                         drafters=prepared.get("drafters"),
+                                         chosen=prepared.get("letter_facts"))
         pkg.update(texts)
         pkg["issues"] += text_issues
         pkg["double_check"] = _double_check(texts, profile, reqs, meta)

@@ -609,8 +609,14 @@ COVER_STYLED_MAIN = r"""% Styled cover letter -- based on the candidate's existi
 \begin{center}
 {\fontsize{28}{0}\selectfont \myname}
 
-% one line: at the letter's 12pt the four items wrapped LinkedIn onto a second line
+% one line: at the letter's 12pt the four items wrapped LinkedIn onto a second line.
+% A longer location pushed the line into the margin: then it is shrunk to fit.
+\setbox0\hbox{\footnotesize\mycontact}
+\ifdim\wd0>\linewidth
+\resizebox{\linewidth}{!}{\box0}
+\else
 \makebox[\linewidth][s]{\footnotesize \mycontact}
+\fi
 \end{center}
 
 \vspace{0.2in}
@@ -677,7 +683,7 @@ def render_cover_letter_styled(pkg, profile, lang: str = "en", has_signature: bo
         "name": esc(p["name"]), "title": esc(p.get("title", "")),
         "email": esc(p["email"]), "linkedin": esc(dict(contact(p)).get("linkedin", "")),
         "phone": esc(p["phone"]), "location": esc(p["location"]),
-        "contact": contact_icons(p, r"\hfill "),
+        "contact": contact_icons(p, r"\hspace{1em plus 1fill}"),
         # the ATS letter's date format (\today printed "September 29, 2026")
         "date": esc(pretty_date(m.get("date", ""))),
         "recipient": esc(recipient), "salutation": esc(salutation),

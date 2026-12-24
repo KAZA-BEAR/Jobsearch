@@ -19,7 +19,7 @@ The score adds up five signals:
                     profile says German is below B2
   location  (0-10)  near the profile's home city (Bavaria, Straubing area)
 
-Also: suggested search keywords for the profile's skills (ESCO + the local judge model),
+Also: suggested search keywords for the profile's skills (ESCO + Claude),
 looked up when the skills change - the section at the end (related_skills.py until
 2026-11-09). They only widen the daily sweep's searches; nothing here scores with them.
 """
@@ -436,7 +436,7 @@ def rescore(store: Store, scorer: FitScorer, only_missing: bool = False) -> int:
 # When the profile's skills change, each skill is looked up in ESCO, the EU's free
 # skills database (no key): its names in English and German, alternative names and
 # the skills it links to. ESCO matches technical terms loosely ("SLAM" found "Islam",
-# "path planning" found oil-well paths), so the local judge model then keeps only the
+# "path planning" found oil-well paths), so Claude then keeps only the
 # candidates that mean the skill or a close relative an employer would write in a job
 # ad, and may add up to three common job-ad terms of its own.
 # 
@@ -508,54 +508,58 @@ def esco_candidates(term: str, session: requests.Session) -> list[str]:
     return out[:30]
 
 
-PICK_PROMPT = """A robotics and mechatronics student lists this skill in their profile:
-"{term}" (listed with: {context})
+PICK_PROMPT = """A robotics and mechatronics student searches job boards with the skills in
+their profile. For each skill below you get the skills it is listed with, and phrases from the
+EU skills database, many of them unrelated matches of the same words.
 
-These phrases come from the EU skills database. Many are unrelated matches of the
-same words (a religion, oil drilling, assembly-line work, another tool):
-{candidates}
+For each skill answer:
+- keep: the database phrases that mean that same skill (another name, the German name, the
+  activity of using it), copied exactly. Usually none to three.
+- more: up to three other specific terms (1 to 4 words, English or German) that a job ad would
+  use for it or its direct neighbour, e.g. SPI: "serial bus"; KiCAD: "PCB design"; SLAM:
+  "localization", "mapping". Never broad words such as "programming" or "robotics".
 
-1. "keep": the phrases above that mean the SAME skill - another name for it, its
-   German name, or the activity of using it. Copy them exactly. Not a different
-   tool or field: for "Linux" keep nothing like "Kali Linux" or "web programming";
-   for "motion planning" not "motion graphics". Usually 0 to 3.
-2. "more": up to 3 other specific terms (1-4 words, English or German) that a job ad
-   would use for exactly this skill or its direct neighbour. Examples: "SPI" (with
-   UART, I2C) -> "Serial Peripheral Interface", "serial bus"; "KiCAD" -> "PCB design",
-   "schematic capture"; "SLAM" -> "localization", "mapping". Never broad words like
-   "programming", "software development", "automation" or "robotics".
-Answer as JSON."""
+{items}"""
+PICK_BATCH = 8          # skills in one question
 
 # One-word answers too broad to search with.
 _GENERIC_KEYWORDS = {"code", "coding", "programming", "software", "development", "modeling", "modelling",
             "automation", "robotics", "engineering", "computing", "technology", "design"}
 
-PICK_SCHEMA = {
-    "type": "object", "required": ["keep", "more"],
-    "properties": {"keep": {"type": "array", "items": {"type": "string"}},
-                   "more": {"type": "array", "items": {"type": "string"}}},
-}
+PICK_SCHEMA = {"type": "object", "required": ["skills"], "properties": {"skills": {
+    "type": "array", "items": {"type": "object", "required": ["skill", "keep", "more"], "properties": {
+        "skill": {"type": "string"},
+        "keep": {"type": "array", "items": {"type": "string"}},
+        "more": {"type": "array", "items": {"type": "string"}}}}}}}
 
 
-def pick_related(term: str, candidates: list[str], call, context: str = "") -> tuple[list[str], list[str]]:
-    """(ESCO candidates the model keeps, up to three job-ad terms it adds). `call` is
-    ats_pipeline.call_model bound to the judge model; `context` is the profile line the
-    skill sits in, so "SPI" next to UART and I2C reads as a serial bus."""
-    raw = call(PICK_PROMPT.format(term=term, context=context or "its other skills",
-                                  candidates="\n".join(f"- {c}" for c in candidates) or "(none found)"),
-               # 300 ran out for "CAD" (2026-11-08): its many ESCO names were echoed back
-               max_tokens=600, schema=PICK_SCHEMA, temperature=0)
-    data = json.loads(raw)
-    by_lower = {c.lower(): c for c in candidates}
-    keep = [by_lower[k.strip().lower()] for k in data.get("keep") or [] if k.strip().lower() in by_lower]
-    more = []
-    for m in data.get("more") or []:
-        m = " ".join(str(m).split()).strip(" .")
-        low = m.lower()
-        if m and len(m.split()) <= 4 and low != term.lower() and low not in _GENERIC_KEYWORDS \
-                and low not in (x.lower() for x in keep + more):
-            more.append(m)
-    return [k for k in keep if k.lower() not in _GENERIC_KEYWORDS][:3], more[:3]
+def pick_related(items: list, call) -> dict:
+    """{term: (ESCO candidates kept, up to three added terms)} for [(term, context,
+    candidates)]. The context is the profile line the skill sits in, so "SPI" next to
+    UART and I2C reads as a serial bus. `call` is ats_claude.helper."""
+    listed = "\n\n".join(
+        f'Skill: "{term}" (listed with: {context or "its other skills"})\n'
+        + ("\n".join(f"  - {c}" for c in candidates) or "  (no database phrases)")
+        for term, context, candidates in items)
+    answer = json.loads(call(PICK_PROMPT.format(items=listed), schema=PICK_SCHEMA))
+    asked = {term.lower(): (term, candidates) for term, _, candidates in items}
+    out = {}
+    for found in answer.get("skills") or []:
+        if found.get("skill", "").lower() not in asked:
+            continue
+        term, candidates = asked[found["skill"].lower()]
+        by_lower = {c.lower(): c for c in candidates}
+        keep = [by_lower[k.strip().lower()] for k in found.get("keep") or []
+                if k.strip().lower() in by_lower]
+        more = []
+        for m in found.get("more") or []:
+            m = " ".join(str(m).split()).strip(" .")
+            low = m.lower()
+            if m and len(m.split()) <= 4 and low != term.lower() and low not in _GENERIC_KEYWORDS \
+                    and low not in (x.lower() for x in keep + more):
+                more.append(m)
+        out[term] = ([k for k in keep if k.lower() not in _GENERIC_KEYWORDS][:3], more[:3])
+    return out
 
 
 def _skill_contexts(profile: dict) -> dict:
@@ -571,11 +575,12 @@ def _skill_contexts(profile: dict) -> dict:
     return out
 
 
-def refresh_related(profile: dict, base_url: str = None, model: str = None, log=print,
+def refresh_related(profile: dict, log=print,
             force: bool = False, stop: threading.Event | None = None) -> dict:
     """Look up the skills that are new since the last run (all with `force`) and save.
     Returns the stored data. Network or model failures leave the old data in place
     and the profile marked as not yet done, so the next start tries again."""
+    import ats_claude
     import ats_pipeline
     if not _RELATED_LOCK.acquire(blocking=False):
         return load_related()
@@ -587,34 +592,32 @@ def refresh_related(profile: dict, base_url: str = None, model: str = None, log=
         terms = skill_terms(profile)
         done = {} if force else dict(data.get("terms") or {})
         todo = [t for t in terms if t not in done]
-        judge = (model or ats_pipeline.DEFAULT_LOCAL_MODELS).split(",")[0].strip()
-
-        def call(prompt, **kw):
-            return ats_pipeline.call_model(prompt, model=judge, base_url=base_url, timeout=300, **kw)
         log(f"[skills] Looking up related search keywords for {len(todo)} skill(s) "
-            f"(ESCO + {judge})...")
+            "(ESCO + Claude)...")
         session = requests.Session()
         session.headers["User-Agent"] = ESCO_UA
         failed = 0
         contexts = _skill_contexts(profile)
-        for t in todo:
+        for start in range(0, len(todo), PICK_BATCH):
             if stop is not None and stop.is_set():
                 break
+            batch = todo[start:start + PICK_BATCH]
             try:
-                cands = esco_candidates(t, session)
-                keep, more = pick_related(t, cands, call, contexts.get(t, ""))
+                items = [(t, contexts.get(t, ""), esco_candidates(t, session)) for t in batch]
+                found = pick_related(items, ats_claude.helper)
             except (requests.RequestException, ValueError, ats_pipeline.PipelineError) as exc:
                 failed += 1
                 if failed == 1:
-                    log(f"[skills] Lookup failed for '{t}' ({str(exc)[:120]}); will retry next time.")
-                if failed >= 3:          # offline or no model: stop early, try next start
+                    log(f"[skills] Lookup failed at '{batch[0]}' ({str(exc)[:120]}); will retry "
+                        "next time.")
+                if failed >= 2:          # offline or not signed in: stop, try next start
                     break
                 continue
-            done[t] = {"esco": keep, "model": more}
+            done.update({t: {"esco": keep, "model": more} for t, (keep, more) in found.items()})
         complete = all(t in done for t in terms)
         data = {"profile_key": key if complete else data.get("profile_key", ""),
                 "updated": datetime.now().isoformat(timespec="seconds"),
-                "model": judge,
+                "model": ats_claude.HELPER_MODEL,
                 "terms": {t: done[t] for t in terms if t in done}}
         _save_related(data)
         n = len(related_keywords(data, profile))
@@ -641,7 +644,7 @@ def related_keywords(data: dict, profile: dict = None, exclude=()) -> list[tuple
     return out
 
 
-def refresh_related_in_background(profile_path, base_url=None, model=None, log=print) -> bool:
+def refresh_related_in_background(profile_path, log=print) -> bool:
     """Start refresh_related() in a daemon thread when the profile's skills changed since the
     last run. Returns True if a lookup started."""
     try:
@@ -650,6 +653,6 @@ def refresh_related_in_background(profile_path, base_url=None, model=None, log=p
         return False
     if load_related().get("profile_key") == profile_key(profile):
         return False
-    threading.Thread(target=refresh_related, args=(profile, base_url, model, log), daemon=True,
+    threading.Thread(target=refresh_related, args=(profile, log), daemon=True,
                      name="related-skills").start()
     return True
