@@ -182,8 +182,11 @@ def build_resume(profile: dict, experience_bullets: dict[int, list[str]], job_te
         exp.append(_entry([e.get("title"), e.get("employer"), e.get("location"),
                            f"{e.get('start')} - {e.get('end')}"],
                           experience_bullets.get(i) or e.get("bullets") or []))
+    # newest first, like the jobs and degrees ("2019, 2020" counts as 2020)
+    newest = sorted(profile.get("projects") or [], reverse=True,
+                    key=lambda p: max(re.findall(r"\d{4}", str(p.get("year", ""))), default=""))
     projects = [_entry([p.get("name"), p.get("context"), "", p.get("year")], p.get("bullets") or [])
-                for p in profile.get("projects") or []]
+                for p in newest]
     education = []
     for ed in profile.get("education") or []:
         bullets = []
@@ -345,7 +348,8 @@ def write_outputs(pkg, region, profile, outputs_root: Path, style: str = "both",
             written.append("cover_letter_styled.tex")
 
     if compile_pdf:
-        compile_all(out, written)
+        # while the CV is being cut to one page, the letter need not be rebuilt
+        compile_all(out, [w for w in written if w.startswith("cv_") or not pkg.get("fitting")])
     return out
 
 

@@ -213,6 +213,15 @@ def _dates(e, key: str, profile) -> str:
     return _MONTH.sub(r"\1", dates)
 
 
+def _section_order(profile) -> tuple:
+    """Sections in order of importance: a degree still running puts Education first
+    (Harvard's resume guide); afterwards work experience leads."""
+    studying = any(str(d.get("status", "")).lower() == "in progress"
+                   for d in profile.get("education") or [])
+    return (("education", "experience", "projects") if studying
+            else ("experience", "projects", "education"))
+
+
 def _skills_block(a, skills):
     """Skill rows, left-aligned. Tool names are never hyphenated ("Solid-works"); the
     setting must hold where the paragraph ends, so it wraps the whole block. No line
@@ -316,7 +325,8 @@ def _contact_link(kind: str, text: str) -> str:
 
 def contact_icons(p: dict, sep: str = r"\quad ") -> str:
     """The styled documents' contact line: icon + text, in contact() order."""
-    return sep.join(_ICONS[k] + r"\enspace " + _contact_link(k, v) for k, v in contact(p))
+    return sep.join(r"\mbox{" + _ICONS[k] + r"\enspace " + _contact_link(k, v) + "}"
+                    for k, v in contact(p))
 
 
 _GENDER_TAG = re.compile(r"\s*\((?:(?:[mwfdx]|div\.?)\s*/\s*){2,3}(?:[mwfdx]|div\.?)\)"
@@ -333,11 +343,21 @@ def target_role(pkg) -> str:
     return " ".join(role.split()).strip(" -–—,:")
 
 
+def _margins(preamble: str, pkg) -> str:
+    """A job's CV is one page: smaller type and margins go before any content does."""
+    if not pkg.get("one_page"):
+        return preamble
+    preamble = preamble.replace(r"\documentclass[11pt,", r"\documentclass[10pt,")
+    return re.sub(r"\\usepackage\[left=[^\]]*\]\{geometry\}",
+                  lambda _: r"\usepackage[left=0.6in,top=0.5in,right=0.6in,bottom=0.5in]{geometry}",
+                  preamble)
+
+
 def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
     t = _t(lang)
     p = profile["personal"]
     r = pkg["resume"]
-    out = [ATS_PREAMBLE]
+    out = [_margins(ATS_PREAMBLE, pkg)]
     a = out.append
 
     a(r"\begin{flushleft}")
@@ -366,7 +386,7 @@ def render_cv_ats(pkg, region, profile, lang: str = "en") -> str:
         _skills_block(a, skills)
         a("")
 
-    for key in ("experience", "projects", "education"):
+    for key in _section_order(profile):
         entries = parse_entries(r.get(key, ""))
         if not entries:
             continue
@@ -441,7 +461,7 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
     t = _t(lang)
     p = profile["personal"]
     r = pkg["resume"]
-    out = [fill(STYLED_PREAMBLE, iconmap=ICON_TEXT_MAP)]
+    out = [_margins(fill(STYLED_PREAMBLE, iconmap=ICON_TEXT_MAP), pkg)]
     a = out.append
 
     photo = region.photo and has_photo
@@ -488,9 +508,10 @@ def render_cv_styled(pkg, region, profile, lang: str = "en", has_photo: bool = T
         _skills_block(a, skills)
         a(r"\rule{\linewidth}{0.4pt}")
 
-    for heading, key in ((t["work"], "experience"),
-                         (t["projects"], "projects"),
-                         (t["education"], "education")):
+    headings = {"experience": t["work"], "projects": t["projects"],
+                "education": t["education"]}
+    for key in _section_order(profile):
+        heading = headings[key]
         entries = parse_entries(r.get(key, ""))
         if not entries:
             continue

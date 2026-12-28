@@ -64,10 +64,12 @@ files and apply yourself.
   30.06.2027" is a contract end, not a deadline, and does not count.
 
 **CV and cover-letter tailoring**
-- Claude picks and orders your skills, bullets, projects and courses for the job, writes the
-  summary, cover letter and a short recruiter message; titles, employers and dates stay as
-  your profile has them.
-- Claude reviews its draft as the hiring manager, then revises it.
+- Claude writes the CV by following the `resume-guide` skill (`.claude/skills/resume-guide/`):
+  it picks and orders skills, bullets, projects and courses and writes the summary. Titles,
+  employers and dates stay as your profile has them. A job's CV is one page; the general CV
+  (no ad) is the two-page master.
+- Claude writes the cover letter and a short recruiter message, reviews them as the hiring
+  manager, then revises them.
 - A requirements table (met, partly, missing) with the profile line behind each, and
   **⚠ Check** lines for what could rule you out (language level, enrolment, permit, dates).
 - Two LaTeX styles (plain ATS version and a styled version) for CV and letter, one page for
@@ -153,7 +155,7 @@ do nothing but answer. It uses your Claude plan and its limits.
 
 | Used for | Model (Settings) | Cost per use |
 |---|---|---|
-| Writing and revising an application | `opus` | with the review: 3 requests, about 30,000 tokens, about a minute |
+| CV, then letter: write, revise, remove AI wording | `opus` | with the review: up to 5 requests, about 45,000 tokens |
 | Reviewing it as the hiring manager | `sonnet` | included above |
 | Search keywords and word synonyms | `haiku` (fixed) | a few requests, only for new words |
 
@@ -382,12 +384,13 @@ Offline, about a second for 500 ads.
 
 ## How CV and letter generation works
 
-1. **Draft** (writer): from `profile.json` and the ad, Claude chooses and orders what goes in
-   the CV, writes the summary, letter and recruiter message, lists the ad's requirements
-   against your profile, and names what you must check.
-2. **Review** (reviewer, with no memory of the draft's writing): as the hiring manager it lists
-   unsupported claims and at most five improvements.
-3. **Revise** (writer), when the review found something.
+1. **CV** (writer): one request whose instructions are the `resume-guide` skill. Edit
+   `SKILL.md` to change how CVs are written (rebuild the .exe afterwards).
+2. **Letter** (writer): from `profile.json` and the ad, the cover letter and recruiter message,
+   the ad's requirements against your profile, and what you must check.
+3. **Review** (reviewer, with no memory of the writing): as the hiring manager it lists
+   unsupported claims and at most five improvements to the letter; the writer revises, and an
+   editor removes AI wording.
 4. **Render** (code): titles, employers and dates come from the profile, projects must exist in
    it, then LaTeX to PDF.
 5. **Check** (code): numbers and listed skills that are not in the profile, page counts, and

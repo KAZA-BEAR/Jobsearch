@@ -56,9 +56,9 @@ more words copied from the ad, no set lines repeated from letter to letter. Ever
 survive "tell me more about that". Never put into the candidate's mouth a decision, plan,
 preference or availability they have not given; raise it with them instead.
 
-CV: a two or three sentence summary for this job; skills, bullets, projects and courses
+CV: follow the `resume-guide` skill (`.claude/skills/resume-guide/SKILL.md`). A two or three sentence summary for this job; skills, bullets, projects and courses
 chosen and ordered for it. Titles, employers, dates and numbers stay as in the profile.
-A bullet may be reworded only if it says exactly the same thing.
+The CV is the master CV's layout on one page: leave out projects and roles unrelated to the job (an empty list in `experience` drops that role). A bullet may be reworded only if it says exactly the same thing. Each starts with a past-tense action verb; no "I" or "we" in bullets or the summary.
 
 Save the draft as `ats_outputs/apply/draft.json`; the fields are described at the top of
 `apply_render.py`.

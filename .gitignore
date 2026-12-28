@@ -43,3 +43,4 @@ profile_backups/
 *.lock
 sweep.log
 *.tmp
+master_cv/

@@ -24,7 +24,9 @@ a = Analysis(
     binaries=tls_client_libs,
     # profile.json is bundled so fit scoring works out of the box; a copy in
     # %APPDATA%\JobsearchAssistant takes precedence once you add one there.
-    datas=[('profile.json', '.')] if __import__('os').path.exists('profile.json') else [],
+    # SKILL.md is the CV writer's instructions (ats_claude.cv_system reads it).
+    datas=[('.claude/skills/resume-guide/SKILL.md', '.claude/skills/resume-guide')]
+          + ([('profile.json', '.')] if __import__('os').path.exists('profile.json') else []),
     hiddenimports=[
         # Local modules imported indirectly through the GUI
         'linkedin_jobs',

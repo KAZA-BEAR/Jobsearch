@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -49,11 +50,15 @@ def _rows(**properties) -> dict:
     return {"type": "array", "items": _object(**properties)}
 
 
-DRAFT_SCHEMA = _object(
-    role=_TEXT, company=_TEXT, city=_TEXT, recipient=_TEXT, cover_letter=_TEXT, summary=_TEXT,
-    recruiter_message=_TEXT, skills=_rows(group=_TEXT, items=_LIST),
+# The letter and the CV are written apart: the CV by the resume-guide skill alone.
+CV_SCHEMA = _object(
+    summary=_TEXT, skills=_rows(group=_TEXT, items=_LIST),
     experience={"type": "array", "items": _LIST}, projects=_rows(name=_TEXT, bullets=_LIST),
-    coursework=_LIST, eligibility=_LIST,
+    coursework=_LIST)
+
+DRAFT_SCHEMA = _object(
+    role=_TEXT, company=_TEXT, city=_TEXT, recipient=_TEXT, cover_letter=_TEXT,
+    recruiter_message=_TEXT, eligibility=_LIST,
     requirements=_rows(skill=_TEXT, priority={"type": "string", "enum": ["required", "preferred"]},
                        status={"type": "string", "enum": ["met", "partly", "missing"]},
                        evidence=_TEXT))
@@ -90,13 +95,7 @@ preference, question or availability that the profile and notes do not give, suc
 a thesis, staying enrolled longer, a start date or which kind of position they want. Put such
 open points in `eligibility` instead.
 
-The other fields:
-- summary: two sentences for the top of the CV, about this job.
-- skills, projects: names copied exactly from profile.json, chosen and ordered for this job;
-  list every project, most relevant first.
-- experience: one list of bullets per job, in profile order, most relevant first. A bullet may
-  be reworded only if it says exactly the same thing.
-- coursework: courses of the degree in progress that fit.
+The other fields (the CV is written separately; write none of it):
 - recipient: the contact person the ad names, else empty.
 - requirements: what the ad asks of applicants, at most 12, each with priority, status and the
   profile line that shows it (empty when missing).
@@ -115,6 +114,33 @@ to interview: stronger evidence in the profile left unused, a key requirement ne
 admitted, text that sounds machine written or copied from the ad. Never ask for something the
 profile does not contain.
 One sentence per item. Empty lists when there is nothing: a good draft needs no changes."""
+
+
+SKILL = Path(__file__).resolve().parent / ".claude" / "skills" / "resume-guide" / "SKILL.md"
+
+CV_TASK = f"""You write the CV for one job by following the guide below.
+{_SHARED}
+
+You only fill in the fields; the app lays out the PDF, checks it and cuts it to one page, so put
+what matters most for this job first in every list. Where the guide speaks of reading files,
+asking the candidate or rebuilding PDFs, that is not yours to do.
+- summary: two sentences for the top of the CV, about this job.
+- skills, projects: names copied exactly from profile.json, chosen and ordered for this job;
+  only projects related to it, most relevant first.
+- experience: one list of bullets per job, in profile order, most relevant first, at most three.
+  A bullet may be reworded only if it says exactly the same thing. Give an empty list for a role
+  not related to this job: it is left off the CV.
+- coursework: courses of the degree in progress that fit."""
+
+
+def cv_system() -> str:
+    """The CV writer's instructions: the task above and the resume-guide skill itself, so
+    editing SKILL.md changes how the app writes CVs (the .exe holds the copy it was built with)."""
+    try:
+        text = SKILL.read_text(encoding="utf-8")
+    except OSError:
+        raise pipe.PipelineError(f"The resume-guide skill is missing: {SKILL}")
+    return CV_TASK + "\n\n" + re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).strip()
 
 
 USAGE = {"calls": 0, "input": 0, "output": 0}      # since the program started
@@ -220,13 +246,17 @@ def generate(job_text: str, region_code: str, profile_path, outputs_root, style:
         task += "\n\nNo cover letter is wanted: leave cover_letter empty."
     before = dict(USAGE)
 
-    log(f"Writing with Claude ({writer}) in {'German' if lang == 'de' else 'English'}"
+    log(f"Writing the CV with Claude ({writer}), following the resume-guide skill…")
+    cv = ask(cv_system(), task, CV_SCHEMA, writer, cancelled)
+    cv["summary"] = ai_clean.scrub(cv.get("summary") or "")
+
+    log(f"Writing {'the letter ' if cover else ''}with Claude ({writer}) in {'German' if lang == 'de' else 'English'}"
         + (" (the ad is German; your German is below B2)" if ad_lang == "de" and lang == "en" else "") + "…")
     draft = ask(WRITER_SYSTEM, task, DRAFT_SCHEMA, writer, cancelled)
     log(f"Reviewing with Claude ({reviewer}) as the hiring manager…")
     review = ask(REVIEWER_SYSTEM,
                  f"{task}\n\n<draft>\n{json.dumps(draft, ensure_ascii=False, indent=1)}\n</draft>",
-                 REVIEW_SCHEMA, reviewer, cancelled)
+                 REVIEW_SCHEMA, reviewer, cancelled) if cover else {}
     found = review.get("unsupported", []) + review.get("improvements", [])
     for point in found:
         log(f"   review: {point}")
@@ -245,7 +275,7 @@ def generate(job_text: str, region_code: str, profile_path, outputs_root, style:
             system, prompt, _object(**{f: _TEXT for f in fields}), writer, cancelled))
     left = ai_clean.stock(draft)
     log(f"   {edited} sentence(s) rewritten" + (f"; still there: {'; '.join(left)}" if left else ""))
-    draft = _tidy(draft, profile)
+    draft = _tidy({**draft, **cv}, profile)
     draft["lang"] = lang
     if recruiter:
         draft["recipient"] = recruiter
