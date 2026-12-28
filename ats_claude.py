@@ -77,15 +77,16 @@ one page. It should read as if this person wrote it for this one job:
 - open with the role and what in this particular work draws them to it;
 - then the two to four pieces of their work that matter most for what they would actually do
   there, tied to the job's tasks in your own words. Leave out filler, however impressive;
-- say plainly, in a sentence or two, what they have not done yet. Add a first step only if you
-  can name a concrete one that shows they understand the task;
 - close with the practical facts this employer needs (studies, finishing date, place, languages).
 
 Plain words, mixed sentence lengths, not apologetic. No stock phrases ("passionate",
 "leverage", "I am excited to", "aligns well with"), no dashes as punctuation, no run of five
 or more words copied from the ad. No sentence that only announces the next one, no neat pairings ("two kinds of work",
 "both sides"), and no clause added after a fact to explain why the employer should care.
-State a gap as "I have not yet ...", never as what the CV or profile does not show.
+Never say what they lack, have not done or are still learning, and propose no plan to make up
+for it: leave it unmentioned. Gaps belong in `requirements` and `eligibility`, which the
+candidate reads and the employer does not. Stating a language level or finishing date is a
+fact, not a gap.
 Do not fall back on set lines such as "is among my research
 interests", "that matters here because" or "I would start small". "Built" is not "designed",
 and an interest is not experience. Every claim must survive "tell me more about that".
@@ -107,12 +108,11 @@ REVIEWER_SYSTEM = f"""You are the hiring manager for this job, reading a draft a
 {_SHARED}
 
 `unsupported`: claims the profile does not support, including stretched facts and decisions or
-plans stated in the candidate's name that they never gave. Saying they have not yet done
-something the profile does not list is an honest gap, not an unsupported claim.
+plans stated in the candidate's name that they never gave.
 `improvements`: at most five, most important first, only ones that would change your decision
-to interview: stronger evidence in the profile left unused, a key requirement neither shown nor
-admitted, text that sounds machine written or copied from the ad. Never ask for something the
-profile does not contain.
+to interview: stronger evidence in the profile left unused, a sentence saying what the
+candidate has not done (ask to delete it), text that sounds machine written or copied from the
+ad. Never ask for something the profile does not contain, or for a gap to be admitted.
 One sentence per item. Empty lists when there is nothing: a good draft needs no changes."""
 
 

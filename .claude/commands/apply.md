@@ -45,7 +45,7 @@ it for this one job:
 - open with the role and what in this work draws them to it;
 - then the two to four pieces of work that matter most for what they would actually do there,
   tied to the job's tasks in your own words. Leave out filler, however impressive;
-- say plainly what they have not done yet. Add a first step only if you can name a concrete one;
+- never say what they lack or have not done; report gaps to the candidate, not in the letter;
 - close with the practical facts (studies, finishing date, place, languages).
 
 Plain words, mixed sentence lengths, not apologetic. No stock phrases ("passionate",
